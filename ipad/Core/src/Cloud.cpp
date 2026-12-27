@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -276,6 +277,8 @@ struct CloudApp
     void sync_pulled(bool ok);
     void sync_preset_gated(Preset *preset, bool force);
     void process_delete_presets_gated();
+    void hold_back_cloud(std::map<std::string, std::map<std::string, std::string>> &cloud);   // iOS: before the pulled presets are merged
+    bool force_push_local(const std::string &type, const std::string &name, const std::string &setting_id);
     void after_logout();   // iOS: every logout, the user's or the core's own (expired login, 401): reset and tell the app
 };
 
@@ -299,9 +302,25 @@ struct ConflictInfo
 {
     int         code{0};
     std::string name, text;
+    json        actions;
+    unsigned    run{0};                   // the sync run that last told the app
+    std::string keep_key, keep_version;   // Download only: the cloud version a "keep" answer covers
 };
 std::map<int, ConflictInfo> g_conflicts;
 std::string                 g_conflict_name;
+std::atomic<unsigned>       g_sync_run{0};
+std::atomic<bool>           g_merged{false};   // this run's pull is merged: cloud deletes wait for it (hold_back_cloud drops some)
+// iOS: presets whose conflict was answered Pull (take the cloud copy) or Delete, for the next pull only
+std::set<std::string>       g_take_cloud, g_delete_local;
+
+json conflict_json(int id, const ConflictInfo &c)
+{
+    return {{"id", id}, {"code", c.code}, {"name", c.name}, {"text", c.text}, {"actions", c.actions}};
+}
+
+// iOS: one open conflict per preset, since the pull and a push can both find it. The app hears of it once per sync run,
+// or when its choices change
+void open_conflict(ConflictInfo c, std::function<bool(void *)> pull, std::function<bool(void *)> push);
 
 // GUI_App::handle_http_error: the error is handled on the UI thread
 void handle_http_error(unsigned int status, std::string body, const std::string &provider)
@@ -332,12 +351,21 @@ std::map<int, std::pair<std::function<bool(void *)>, std::function<bool(void *)>
 template<class Pull, class Push>
 void NotificationManager::push_orca_sync_conflict_notification(const std::string &text, int code, Pull pull, Push push)
 {
+    open_conflict({code, g_conflict_name, text, {code == -3 ? "delete" : "pull", "force_push"}},
+                  [pull](void *h) { return pull(static_cast<wxEvtHandler *>(h)); }, [push](void *h) { return push(static_cast<wxEvtHandler *>(h)); });
+}
+
+void open_conflict(ConflictInfo c, std::function<bool(void *)> pull, std::function<bool(void *)> push)
+{
     static int next_id = 0;
-    const int id = ++next_id;
-    conflict_actions()[id] = {[pull](void *h) { return pull(static_cast<wxEvtHandler *>(h)); }, [push](void *h) { return push(static_cast<wxEvtHandler *>(h)); }};
-    g_conflicts[id] = {code, g_conflict_name, text};   // iOS: listed by cloud.sync_status
-    orca::Host::event("cloud_conflict", {{"id", id}, {"text", text}, {"code", code}, {"name", g_conflict_name},
-                                         {"actions", {code == -3 ? "delete" : "pull", "force_push"}}});
+    auto       it      = std::find_if(g_conflicts.begin(), g_conflicts.end(), [&](const auto &o) { return !c.name.empty() && o.second.name == c.name; });
+    const bool known   = it != g_conflicts.end();
+    const int  id      = known ? it->first : ++next_id;
+    c.run              = g_sync_run;
+    const bool tell    = !known || it->second.run != c.run || it->second.actions != c.actions;
+    conflict_actions()[id] = {std::move(pull), std::move(push)};
+    g_conflicts[id]        = c;
+    if (tell) orca::Host::event("cloud_conflict", conflict_json(id, c));
 }
 
 #include "slic3r/GUI/Cloud.inc"
@@ -537,8 +565,7 @@ json sync_status_json(bool on_engine)
     json conflicts = json::array();
     if (on_engine)
         for (const auto &[id, c] : g_conflicts)
-            conflicts.push_back({{"id", id}, {"code", c.code}, {"name", c.name}, {"text", c.text},
-                                 {"actions", {c.code == -3 ? "delete" : "pull", "force_push"}}});
+            conflicts.push_back(conflict_json(id, c));
     std::lock_guard<std::mutex> l(g_sync.mutex);
     // AppConfig is read on the engine thread only; the sync thread reports the mirrored value
     if (on_engine && a.app_config) g_sync_enabled = a.app_config->get("sync_user_preset") == "true";
@@ -565,6 +592,8 @@ void reset_sync_status()
     }
     g_conflicts.clear();
     conflict_actions().clear();
+    g_take_cloud.clear();
+    g_delete_local.clear();
 }
 
 void CloudApp::after_logout()
@@ -576,6 +605,7 @@ void CloudApp::after_logout()
 
 void CloudApp::sync_phase(const char *phase)
 {
+    if (std::string(phase) == "pulling") ++g_sync_run;
     {
         std::lock_guard<std::mutex> l(g_sync.mutex);
         if (g_sync.phase == phase) return;
@@ -628,15 +658,191 @@ void CloudApp::sync_pulled(bool ok)
 
 // sync_preset uploads only a user preset marked "create" / "update" (or new, without .info): those are counted, and
 // skipped in pull-only mode; any other preset goes straight through (upstream returns at once)
+static std::string sync_key(const Preset &p) { return std::to_string(int(p.type)) + "/" + p.name; }
+
+// a push pass would upload it
+static bool uploads(const Preset &p)
+{
+    return p.is_user() && (p.sync_info == "create" || p.sync_info == "update" || (p.setting_id.empty() && p.sync_info.empty()));
+}
+
+// saved here and not in the cloud: waiting, refused ("hold") or too large
+static bool unsent(const Preset &p) { return uploads(p) || (p.is_user() && (p.sync_info == "hold" || p.sync_info == "will_not_sync")); }
+
+static std::array<std::pair<const char *, PresetCollection *>, 3> collections(PresetBundle &b)
+{
+    return {{{PRESET_IOT_PRINT_TYPE, &b.prints}, {PRESET_IOT_FILAMENT_TYPE, &b.filaments}, {PRESET_IOT_PRINTER_TYPE, &b.printers}}};
+}
+
+static PresetCollection *collection_of(PresetBundle &b, const std::string &type)
+{
+    for (const auto &[t, coll] : collections(b))
+        if (type == t) return coll;
+    return nullptr;
+}
+
+static std::string value_of(const std::map<std::string, std::string> &values, const char *key)
+{
+    auto it = values.find(key);
+    return it == values.end() ? std::string() : it->second;
+}
+
+// Preset::save_info writes "hold" as in sync, so after an app restart a refused upload would look uploaded and the next
+// newer cloud copy would replace it. Its .info says "not uploaded" instead
+static void keep_unsent_on_disk(PresetBundle &b)
+{
+    for (const auto &[type, coll] : collections(b)) {
+        std::lock_guard<PresetCollection> l(*coll);
+        for (const Preset &p : coll->get_presets())
+            if (p.is_user() && p.sync_info == "hold") {
+                Preset copy    = p;
+                copy.sync_info = p.setting_id.empty() ? "create" : "update";
+                copy.save_info();
+            }
+    }
+}
+
+// the same settings on both sides, whatever their versions and ids
+static bool same_settings(PresetCollection &coll, Preset &p, std::map<std::string, std::string> cloud)
+{
+    std::map<std::string, std::string> local;
+    if (coll.get_differed_values_to_update(p, local) != 0) return false;
+    for (const char *key : {ORCA_JSON_KEY_UPDATE_TIME, BBL_JSON_KEY_SETTING_ID, BBL_JSON_KEY_USER_ID, BBL_JSON_KEY_VERSION, BBL_JSON_KEY_NAME,
+                            BBL_JSON_KEY_TYPE, BBL_JSON_KEY_BASE_ID, BBL_JSON_KEY_FILAMENT_ID}) {
+        local.erase(key);
+        cloud.erase(key);
+    }
+    return local == cloud;
+}
+
+// iOS: runs on the engine thread between a pull and its merge. The merge takes every newer cloud copy without asking, brings
+// back what was deleted here but not in the cloud, and clears the "not uploaded" mark of a change whose cloud copy is
+// unchanged. Here such an entry loses its version: the merge then skips it, and still sees that the cloud has the preset
+void CloudApp::hold_back_cloud(std::map<std::string, std::map<std::string, std::string>> &cloud)
+{
+    if (!preset_bundle || !app_config || !m_agent) return;
+    const auto hold_back = [](std::map<std::string, std::string> &values) { values.erase(BBL_JSON_KEY_VERSION); };
+
+    // deleted here, not in the cloud yet
+    const auto queued = m_cloud_delete_queue.due(CloudDeleteQueue::Clock::time_point::max());
+    for (const CloudDeleteQueue::Entry &entry : queued.entries) {
+        auto it = std::find_if(cloud.begin(), cloud.end(), [&](const auto &c) { return value_of(c.second, BBL_JSON_KEY_SETTING_ID) == entry.setting_id; });
+        if (it == cloud.end()) continue;
+        Preset info(Preset::TYPE_INVALID, "");
+        if (boost::filesystem::exists(entry.info_path)) info.load_info(entry.info_path);
+        const bool newer = info.setting_id == entry.setting_id && info.updated_time > 0 &&
+                           std::atoll(value_of(it->second, ORCA_JSON_KEY_UPDATE_TIME).c_str()) > info.updated_time;
+        if (!newer) {
+            hold_back(it->second);
+            continue;
+        }
+        // changed on another device since: that change wins over the delete
+        if (auto info_path = m_cloud_delete_queue.finish(queued.generation, entry.setting_id, true, CloudDeleteQueue::Clock::now()))
+            remove_info_file(*info_path);
+        plater()->get_notification_manager()->push_notification(NotificationType::CustomNotification,
+            NotificationManager::NotificationLevel::RegularNotificationLevel,
+            format(_u8L("\"%s\" was changed on another device after you deleted it here, so it is back."), it->first));
+    }
+
+    const auto settle = [](const Preset &p) {   // nothing left to upload
+        std::lock_guard<std::mutex> l(g_sync.mutex);
+        g_sync.skipped_push.erase(sync_key(p));
+    };
+    std::set<std::string> open;
+    for (auto &[name, values] : cloud) {
+        const std::string type = value_of(values, BBL_JSON_KEY_TYPE);
+        PresetCollection *coll = collection_of(*preset_bundle, type);
+        if (!coll || !values.count(BBL_JSON_KEY_VERSION)) continue;
+        ConflictInfo      c;
+        const std::string id = value_of(values, BBL_JSON_KEY_SETTING_ID), version = value_of(values, ORCA_JSON_KEY_UPDATE_TIME);
+        {
+            std::lock_guard<PresetCollection> l(*coll);
+            Preset *p = coll->find_preset(name, false, true);
+            if (!p || p->name != name || !unsent(*p)) continue;
+            if (p->setting_id == id && std::atoll(version.c_str()) <= p->updated_time) {   // the version this change was made from
+                if (p->sync_info == "hold") p->sync_info = "update";   // refused earlier: try again
+                p->save_info();
+                hold_back(values);
+                continue;
+            }
+            if (g_take_cloud.count(name) || same_settings(*coll, *p, values)) {
+                p->updated_time = 0;   // the merge takes the cloud copy whatever this one's version
+                settle(*p);
+                continue;
+            }
+            hold_back(values);
+            c.code = p->setting_id.empty() ? -2 : -1;
+        }
+        c.name         = name;
+        c.keep_key     = app_config->get("preset_folder") + "/" + type + "/" + name;
+        c.keep_version = version;
+        open.insert(name);
+        const std::string header = format(_u8L("Cloud sync conflict for preset \"%s\":"), name) + " ";
+        if (g_pull_only) {
+            if (app_config->get("ios_sync_keep", c.keep_key) == version) continue;   // Keep was the answer for this version
+            c.actions = {"pull", "keep"};
+            c.text    = header + (c.code == -2 ?
+                _u8L("A preset with this name already exists in OrcaCloud.\nPull replaces the preset on this iPad with the cloud copy. Keep leaves it as it is.") :
+                _u8L("This preset has a newer version in OrcaCloud, and it was also changed on this iPad.\nPull replaces the changes made here with the cloud copy. Keep leaves the preset on this iPad as it is."));
+        } else {
+            c.actions = {"pull", "force_push"};
+            c.text    = header + (c.code == -2 ?
+                _u8L("A preset with this name already exists in OrcaCloud.\nPull downloads the cloud copy. Force push overwrites it with your local preset.") :
+                _u8L("This preset has a newer version in OrcaCloud.\nPull downloads the cloud copy. Force push overwrites it with your local preset."));
+        }
+        open_conflict(std::move(c), [this](void *) { restart_sync_user_preset(); return true; },
+                      [this, type, name = name, id](void *) { return force_push_local(type, name, id); });
+    }
+
+    // Delete, chosen for a preset deleted in the cloud: the merge removes a preset the cloud does not list once nothing is unsent
+    for (const std::string &name : g_delete_local)
+        if (!cloud.count(name))
+            for (const auto &[type, coll] : collections(*preset_bundle)) {
+                std::lock_guard<PresetCollection> l(*coll);
+                Preset *p = coll->find_preset(name, false, true);
+                if (!p || p->name != name || !unsent(*p)) continue;
+                settle(*p);
+                p->sync_info.clear();
+                if (p->setting_id.empty()) p->setting_id = "deleted";
+                if (p->user_id.empty()) p->user_id = app_config->get("preset_folder");
+            }
+    g_take_cloud.clear();
+    g_delete_local.clear();
+
+    // conflicts of an earlier run that are gone (deleted, renamed or resolved elsewhere)
+    for (auto it = g_conflicts.begin(); it != g_conflicts.end();)
+        if ((it->second.code == -1 || it->second.code == -2) && it->second.run != g_sync_run && !open.count(it->second.name)) {
+            conflict_actions().erase(it->first);
+            it = g_conflicts.erase(it);
+        } else
+            ++it;
+    keep_unsent_on_disk(*preset_bundle);
+    g_merged = true;
+    if (!g_pull_only && m_cloud_delete_queue.size() > 0) m_sync_user_presets_now = true;   // the deletes that waited
+}
+
+// Force push for a conflict found by a pull; upstream's own only finds presets a refused push left on "hold"
+bool CloudApp::force_push_local(const std::string &type, const std::string &name, const std::string &setting_id)
+{
+    PresetCollection *coll = preset_bundle ? collection_of(*preset_bundle, type) : nullptr;
+    const Preset     *p    = coll ? coll->find_preset(name, false, true) : nullptr;
+    if (!p || p->name != name || !m_agent) return false;
+    {
+        std::lock_guard<std::mutex> l(conflict_ids_mutex);
+        m_pending_conflict_setting_ids.push_back(setting_id);
+    }
+    coll->set_sync_info_and_save(name, setting_id, "update", 0, m_agent->get_user_id());
+    m_sync_user_presets_now = true;
+    return true;
+}
+
 void CloudApp::sync_preset_gated(Preset *preset, bool force)
 {
-    const bool uploads = preset->is_user() && (preset->sync_info == "create" || preset->sync_info == "update" ||
-                                               (preset->setting_id.empty() && preset->sync_info.empty()));
-    if (!uploads) {
+    if (!uploads(*preset)) {
         sync_preset(preset, force);
         return;
     }
-    const std::string key = std::to_string(int(preset->type)) + "/" + preset->name;
+    const std::string key = sync_key(*preset);
     if (g_pull_only) {
         std::lock_guard<std::mutex> l(g_sync.mutex);
         g_sync.skipped_push.insert(key);
@@ -644,6 +850,9 @@ void CloudApp::sync_preset_gated(Preset *preset, bool force)
     }
     sync_phase("pushing");
     sync_preset(preset, force);
+    CallAfter([this] {
+        if (preset_bundle) keep_unsent_on_disk(*preset_bundle);
+    });
     std::lock_guard<std::mutex> l(g_sync.mutex);
     ++g_sync.pushed;
     g_sync.last_push = now_epoch();
@@ -653,7 +862,7 @@ void CloudApp::sync_preset_gated(Preset *preset, bool force)
 void CloudApp::process_delete_presets_gated()
 {
     const size_t before = m_cloud_delete_queue.size();
-    if (g_pull_only) {
+    if (g_pull_only || !g_merged) {
         std::lock_guard<std::mutex> l(g_sync.mutex);
         g_sync.skipped_delete = before;
         return;
@@ -929,21 +1138,31 @@ static json cloud_sync_pull(const json &)
     return cloud::sync_status_json(true);
 }
 
+// iOS: Download only turned off while the sync runs: it starts again with a pull, so nothing is uploaded or deleted
+// against a view of the cloud that is up to an app run old
+static void set_pull_only(bool on, bool sync)
+{
+    const bool off = cloud::g_pull_only && !on;
+    if (off) cloud::g_merged = false;
+    cloud::g_pull_only = on;
+    Core::get().app_config->set_bool("ios_sync_pull_only", on);
+    if (off && sync && app().m_user_sync_token) app().restart_sync_user_preset();
+}
+
 // iOS: the answer to the sync prompt (cloud_login ask_sync); pull_only pulls but never uploads or deletes
 static json cloud_set_sync(const json &a)
 {
     AppConfig &cfg = *Core::get().app_config;
     const bool enabled = a.at("enabled").get<bool>();
     if (enabled) require_cloud(true);
-    cloud::g_pull_only = a.value("pull_only", true);   // iOS: uploads only when the app says pull_only: false
-    cfg.set_bool("ios_sync_pull_only", cloud::g_pull_only.load());
+    set_pull_only(a.value("pull_only", true), enabled);   // iOS: uploads only when the app says pull_only: false
     cfg.set_bool("sync_user_preset", enabled);
     cfg.save();
     cloud::g_sync_enabled = enabled;
-    if (enabled)
-        app().start_sync_user_preset(true);
-    else
+    if (!enabled)
         app().stop_sync_user_preset();
+    else if (!app().m_restart_sync_pending)   // a restart under way starts it
+        app().start_sync_user_preset(true);
     Host::event("cloud", cloud_state());
     return cloud_state();
 }
@@ -952,8 +1171,7 @@ static json cloud_set_sync(const json &a)
 static json cloud_set_pull_only(const json &a)
 {
     AppConfig &cfg = *Core::get().app_config;
-    cloud::g_pull_only = a.at("enabled").get<bool>();
-    cfg.set_bool("ios_sync_pull_only", cloud::g_pull_only.load());
+    set_pull_only(a.at("enabled").get<bool>(), true);
     cfg.save();
     Host::event("cloud", cloud_state());
     Host::event("cloud_sync", cloud::sync_status_json(true));
@@ -1027,6 +1245,25 @@ static json cloud_bundle_unsubscribe(const json &a)
     return cloud::bundles_json();
 }
 
+// iOS: what the next push would upload and delete, listed before Download only goes off
+static json cloud_pending_changes(const json &)
+{
+    auto &a = cloud::app();
+    json uploads = json::array(), deletes = json::array();
+    if (a.preset_bundle && a.m_agent && a.m_agent->is_user_login()) {
+        for (const auto &[type, coll] : cloud::collections(*a.preset_bundle)) {
+            std::vector<Preset> waiting;
+            coll->get_user_presets(a.preset_bundle, waiting);
+            for (const Preset &p : waiting)
+                if (cloud::uploads(p)) uploads.push_back({{"type", type}, {"name", p.name}, {"new", p.setting_id.empty()}});
+        }
+        a.scan_orphaned_info_files();   // deletes left from an earlier run of the app
+        for (const auto &entry : a.m_cloud_delete_queue.due(CloudDeleteQueue::Clock::time_point::max()).entries)
+            deletes.push_back({{"name", boost::filesystem::path(entry.info_path).stem().string()}});
+    }
+    return {{"uploads", uploads}, {"deletes", deletes}};
+}
+
 // the sync conflict notification's buttons. iOS: the app has confirmed a force push already
 static json cloud_conflict(const json &a)
 {
@@ -1034,11 +1271,23 @@ static json cloud_conflict(const json &a)
     const int id = a.at("id").get<int>();
     const json &act = a.contains("action") ? a.at("action") : json(0);
     const bool push = act.is_string() ? act.get<std::string>() == "force_push" : act.get<int>() == 1;
+    const bool keep = act.is_string() && act.get<std::string>() == "keep";
     // iOS: a force push uploads; refused while pull-only is on (the gated pass would skip it and the conflict be lost)
     if (push && cloud::g_pull_only) throw CommandError(_u8L("Force push uploads to your Orca Cloud account. Turn off Download only first."));
     auto it = m.find(id);
     if (it == m.end()) return {{"done", false}};
+    const cloud::ConflictInfo c = cloud::g_conflicts[id];
+    if (keep) {   // Download only: not asked again until the cloud has yet another version
+        if (c.keep_key.empty()) return {{"done", false}};
+        AppConfig &cfg = *Core::get().app_config;
+        cfg.set("ios_sync_keep", c.keep_key, c.keep_version);
+        cfg.save();
+        m.erase(it);
+        cloud::g_conflicts.erase(id);
+        return {{"done", true}};
+    }
     if (push) cloud::g_preanswer = wxID_YES;
+    else if (!c.name.empty()) (c.code == -3 ? cloud::g_delete_local : cloud::g_take_cloud).insert(c.name);
     const bool done = push ? it->second.second(nullptr) : it->second.first(nullptr);
     cloud::g_preanswer = 0;
     if (done) {
@@ -1072,6 +1321,7 @@ static Commands reg({
     {"cloud.set_stealth", cloud_set_stealth},
     {"cloud.set_sync", cloud_set_sync},
     {"cloud.set_pull_only", cloud_set_pull_only},
+    {"cloud.pending_changes", cloud_pending_changes},
     {"cloud.sync", cloud_sync_pull},
     {"cloud.sync_pull", cloud_sync_pull},
     {"cloud.sync_push", [](const json &) -> json {

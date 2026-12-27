@@ -27,6 +27,12 @@ final class CloudModel: ObservableObject {
     let askSync = PassthroughSubject<Void, Never>()
     /// A push conflict to show (`cloud_conflict`).
     let conflict = PassthroughSubject<[String: Any], Never>()
+    /// Turning Download only off would send these (`cloud.pending_changes`): the key window lists them first.
+    let confirmUploads = PassthroughSubject<[String: Any], Never>()
+    /// The list is up and not answered: the switch shows off, Download only still holds.
+    @Published private(set) var turningOffDownloadOnly = false
+    /// Set by the window that shows the list.
+    var uploadsShown = false
     /// A sign-in that ended without a login (`cloud_login {closed, logged_in: false, error}`).
     let loginFailed = PassthroughSubject<String, Never>()
     /// A plain link to open in the browser (`open_url` without a purpose).
@@ -135,6 +141,34 @@ final class CloudModel: ObservableObject {
         if let s = try? await engine.call(Cmd.cloudSetPullOnly, ["enabled": downloadOnly]) { apply(s) }
     }
 
+    /// The Download only switch. Off first lists what would be uploaded and deleted in the account, if anything.
+    func requestDownloadOnly(_ on: Bool) async {
+        guard !on, downloadOnly, loggedIn else { return await setDownloadOnly(on) }
+        guard !turningOffDownloadOnly else { return }
+        turningOffDownloadOnly = true
+        do {
+            let p = try await engine.call(Cmd.cloudPendingChanges)
+            if JSON.array(p, "uploads").isEmpty && JSON.array(p, "deletes").isEmpty { return await finishTurnOff(true) }
+            uploadsShown = false
+            confirmUploads.send(p)
+            if !uploadsShown { await finishTurnOff(false) }   // no window to ask in: nothing changes
+        } catch {
+            report(error)
+            await finishTurnOff(false)
+        }
+    }
+
+    /// The answer to the list of uploads and deletes.
+    func finishTurnOff(_ yes: Bool) async {
+        if yes { await setDownloadOnly(false) }
+        turningOffDownloadOnly = false
+    }
+
+    private func setDownloadOnly(_ on: Bool) async {
+        downloadOnly = on
+        if syncOn { await answerSync(true) }   // applies to the running sync
+    }
+
     // MARK: Sign-in
 
     /// Log in: the core's login page in the web sheet.
@@ -188,7 +222,8 @@ final class CloudModel: ObservableObject {
         do { status = try await engine.call(Cmd.cloudSyncPush) } catch { report(error) }
     }
 
-    /// A conflict's answer: "pull" (or "delete") takes the cloud copy, "force_push" overwrites it.
+    /// A conflict's answer: "pull" (or "delete") takes the cloud copy, "force_push" overwrites it,
+    /// "keep" (Download only) leaves this iPad's version until the cloud copy changes again.
     func resolve(_ id: String, action: String) async {
         let rawID: Any = Int(id).map { $0 as Any } ?? id   // the core's conflict ids are numbers, the mock's strings
         // {done: false}: a stale id, or the action did not finish; the conflict stays on screen.

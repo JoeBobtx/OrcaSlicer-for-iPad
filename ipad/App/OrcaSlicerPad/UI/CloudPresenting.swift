@@ -14,6 +14,7 @@ extension MainViewController: ASWebAuthenticationPresentationContextProviding {
         cloud.$thirdPartyLogin.removeDuplicates().sink { [weak self] in self?.thirdPartyLogin($0) }.store(in: &cloudBag)
         cloud.askSync.sink { [weak self] in Self.askSyncPending = true; self?.askCloudSync() }.store(in: &cloudBag)
         cloud.conflict.sink { [weak self] in self?.showCloudConflict($0) }.store(in: &cloudBag)
+        cloud.confirmUploads.sink { [weak self] in self?.showCloudUploads($0) }.store(in: &cloudBag)
         cloud.openLink.sink { [weak self] url in if self?.isKeyWindow == true { UIApplication.shared.open(url) } }.store(in: &cloudBag)
         cloud.loginFailed.sink { [weak self] in self?.showLoginFailed($0) }.store(in: &cloudBag)
     }
@@ -114,6 +115,7 @@ extension MainViewController: ASWebAuthenticationPresentationContextProviding {
         for action in (c["actions"] as? [String]) ?? ["pull", "force_push"] {
             switch action {
             case "pull": a.addAction(UIAlertAction(title: "Pull", style: .default) { [weak self] _ in Task { await self?.app.cloud.resolve(id, action: "pull") } })
+            case "keep": a.addAction(UIAlertAction(title: "Keep", style: .default) { [weak self] _ in Task { await self?.app.cloud.resolve(id, action: "keep") } })
             case "delete": a.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in Task { await self?.app.cloud.resolve(id, action: "pull") } })
             case "force_push":
                 // The core refuses a force push under Download only: offer it only when uploads are allowed.
@@ -127,6 +129,29 @@ extension MainViewController: ASWebAuthenticationPresentationContextProviding {
         a.addAction(UIAlertAction(title: "Later", style: .cancel))
         a.view.accessibilityIdentifier = "cloudConflict"
         presentWhenFree(a)
+    }
+
+    /// Before Download only turns off: what the account gets. The desktop has no such mode and no such list.
+    private func showCloudUploads(_ p: [String: Any]) {
+        guard isKeyWindow else { return }
+        let cloud = app.cloud!
+        cloud.uploadsShown = true
+        let kinds = ["print": "Process", "filament": "Filament", "printer": "Printer"]
+        func list(_ title: String, _ rows: [String]) -> String? {
+            guard !rows.isEmpty else { return nil }
+            let more = rows.count > 12 ? ["and \(rows.count - 12) more"] : []   // an alert's text scrolls, but not for pages
+            return ([title] + rows.prefix(12) + more).joined(separator: "\n")
+        }
+        let up = JSON.array(p, "uploads").map { u in
+            "\(kinds[JSON.string(u, "type")] ?? "Preset"): \(JSON.string(u, "name"))" + (JSON.bool(u, "new") ? " (new)" : "")
+        }
+        let text = [list("Uploaded to Orca Cloud:", up), list("Deleted from Orca Cloud:", JSON.array(p, "deletes").map { JSON.string($0, "name") }),
+                    "If a preset is newer in Orca Cloud, you are asked before it is changed there."]
+        let a = UIAlertController(title: "Turn off Download only?", message: text.compactMap { $0 }.joined(separator: "\n\n"), preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in Task { await cloud.finishTurnOff(false) } })
+        a.addAction(UIAlertAction(title: "Turn Off", style: .default) { _ in Task { await cloud.finishTurnOff(true) } })
+        a.view.accessibilityIdentifier = "cloudUploads"
+        presentWhenFree(a) { Task { await cloud.finishTurnOff(false) } }
     }
 
     private func confirmForcePush(_ id: String, _ name: String) {

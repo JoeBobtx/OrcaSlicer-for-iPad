@@ -201,8 +201,7 @@ static const std::string API_CREDENTIALS_PATH = "3dprinteros_api_cred.json";
 
 #include "slic3r/GUI/C3DPrinterOS.inc"
 
-// iOS: the session (it signs in without a password) is kept in the Keychain, not in upstream's plain-text
-// 3dprinteros_api_cred.json; a file from an earlier version is moved over once
+// iOS: the session is kept in the Keychain; a 3dprinteros_api_cred.json from an earlier version is moved over once
 static const wxString API_SESSION_SERVICE = "OrcaSlicer/3DPrinterOS";
 
 bool C3DPrinterOS::save_api_session(const std::string &session, const std::string &email) const
@@ -238,7 +237,7 @@ void C3DPrinterOS::load_api_session()
     }
 }
 
-// SimplyPrint's tokens likewise, instead of upstream's plain-text simplyprint_oauth.json
+// SimplyPrint's tokens likewise (simplyprint_oauth.json in an earlier version)
 static const wxString SIMPLYPRINT_SERVICE = "OrcaSlicer/SimplyPrint";
 
 static bool keep_simplyprint(const std::string &access, const std::string &refresh)

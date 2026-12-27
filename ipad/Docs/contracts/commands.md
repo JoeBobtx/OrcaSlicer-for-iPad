@@ -251,14 +251,22 @@ Same markers as round 3: **[exists]** for a lifted command re-enabled on iOS, **
 ### Orca Cloud: preset sync
 | Command | Args | Result |
 |---|---|---|
-| `cloud.set_pull_only` **[new]** | `{enabled}` | `cloud.state`. The app's Download only switch, at any time (signed in or not, sync on or off); persisted (`ios_sync_pull_only`); sends `cloud` and `cloud_sync`. **Pull-only is ON by default:** a config without the key counts as on |
+| `cloud.set_pull_only` **[new]** | `{enabled}` | `cloud.state`. The app's Download only switch, at any time (signed in or not, sync on or off); persisted (`ios_sync_pull_only`); sends `cloud` and `cloud_sync`. Turning it off while the sync runs starts the sync again, so a pull comes before any upload or delete. **Pull-only is ON by default:** a config without the key counts as on |
 | `cloud.set_sync` **[new]** | `{enabled, pull_only?: true}` (missing means **true**) | `cloud.state`. The answer to the post-login prompt (app config `sync_user_preset`). `enabled` starts the desktop's sync thread: deletes due, pull, then a push pass every 60 s. `pull_only: true` pulls but **never uploads or deletes**: those passes are skipped and counted (for the first real-account test) |
 | `cloud.sync_pull` **[new]** | `{}` | `cloud.sync_status`. The desktop's **Sync Presets**: restarts the sync (deletes due, pull, reload). `cloud.sync` **[exists]** is the same command |
 | `cloud.sync_push` **[new]** | `{}` | `cloud.sync_status`. Push changed user presets on the next tick (≤ 1 s) instead of the 60 s round. Counted as skipped in `pull_only` mode |
 | `cloud.sync_status` **[new]** | `{}` | `{logged_in, enabled, pull_only, running, phase: "idle"\|"pulling"\|"pushing"\|"deleting"\|"bundles", last_pull?, last_push? (Unix seconds), pulled, pushed, deleted, skipped_push, skipped_delete, conflicts: [conflict]}`. The counts run from login |
-| `cloud.conflict` **[ext]** | `{id, action: "pull"\|"force_push"}` (`0`/`1` still work) | `{done}`. `pull` downloads the cloud copy (labelled **Delete** for code −3: the local preset goes); `force_push` overwrites the cloud copy. **The app shows the confirmation first**: "Force push will overwrite the cloud copy of preset \"%s\" with your local changes. Do you want to continue?", title "Resolve cloud sync conflict". The core does not ask again |
+| `cloud.pending_changes` **[new]** | `{}` | `{uploads: [{type: "print"\|"filament"\|"printer", name, new}], deletes: [{name}]}`: what turning pull-only off sends to the account. Both empty when signed out. The app shows the list before it turns Download only off |
+| `cloud.conflict` **[ext]** | `{id, action: "pull"\|"force_push"\|"keep"}` (`0`/`1` still work) | `{done}`. `keep` (pull-only) leaves the local preset until the cloud copy gets another version (`ios_sync_keep`). `pull` downloads the cloud copy (labelled **Delete** for code −3: the local preset goes); `force_push` overwrites the cloud copy. **The app shows the confirmation first**: "Force push will overwrite the cloud copy of preset \"%s\" with your local changes. Do you want to continue?", title "Resolve cloud sync conflict". The core does not ask again |
 
-`conflict` = `{id, code, name, text, actions: ["pull"\|"delete", "force_push"]}`. `code` is −1 for a newer cloud version, −2 when the name already exists in the cloud, −3 when the preset was deleted from the cloud, and 0 otherwise. `text` is the desktop's message.
+`conflict` = `{id, code, name, text, actions: ["pull"\|"delete", "force_push"]}`; `["pull", "keep"]` for one a pull raised in pull-only mode. `code` is −1 for a newer cloud version, −2 when the name already exists in the cloud, −3 when the preset was deleted from the cloud, and 0 otherwise. `text` is the desktop's message.
+
+**A pull never replaces a local change without asking** (iOS only; the desktop overwrites it). A preset changed here and not uploaded yet stays when the cloud copy is not newer. When the cloud copy is newer, or another cloud preset has its name, the pull holds it back and sends a conflict (code −1 or −2).
+
+**Deletes:**
+- A preset deleted in pull-only mode stays deleted: its queued delete keeps the pull from bringing it back.
+- A queued delete is dropped, and the preset comes back with a toast, when the cloud copy was changed after the last sync.
+- Queued deletes are sent only after this run's pull is merged. A failed pull leaves them queued.
 
 **What writes to the cloud:**
 - the push passes: new and changed user presets;

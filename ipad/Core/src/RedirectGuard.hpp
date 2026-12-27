@@ -1,9 +1,8 @@
 #pragma once
 // Keeps a printer's key on the printer (security audit 2026-12-26, finding 18).
 //
-// When a server answers "that is at another address", libcurl repeats the request there. It leaves out
-// "Authorization" and "Cookie" on another host, but it repeats every other header, and the print hosts' keys are
-// in such headers (X-Api-Key, X-Token, serialNumber, checkCode). This stops the repeated request before it is sent.
+// When a server answers "that is at another address", the request would be repeated there. This stops the repeated
+// request before it is sent, so the headers with the printer's key go to the printer's own address only.
 // Still followed: the same host (also from http to https), and, for a printer reached by plain http, another name
 // for the same IP address (octopi.local to 192.168.1.20). Used by upstream's Http.cpp (Core/CMakeLists.txt, ios_cut).
 #include <cstring>

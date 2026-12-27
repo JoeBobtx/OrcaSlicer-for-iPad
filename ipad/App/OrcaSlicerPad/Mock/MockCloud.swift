@@ -117,6 +117,9 @@ final class MockCloud {
             push()
             return status()
         case Cmd.cloudSyncStatus: return status()
+        case Cmd.cloudPendingChanges:   // what Download only held back
+            let up: [[String: Any]] = loggedIn && pullOnly ? [["type": "filament", "name": "Cloud PLA @Mock", "new": false]] : []
+            return ["uploads": up, "deletes": [] as [Any]]
         case Cmd.cloudConflict:
             let id = JSON.string(a, "id"), action = JSON.string(a, "action")
             guard conflicts.contains(where: { JSON.string($0, "id") == id }) else { return ["done": false] }   // as the core: a stale id

@@ -251,7 +251,8 @@ enum Cmd {
     static let cloudSyncPull     = "cloud.sync_pull"     // {} -> cloud.sync_status (Sync Presets)
     static let cloudSyncPush     = "cloud.sync_push"     // {} -> cloud.sync_status
     static let cloudSyncStatus   = "cloud.sync_status"   // {} -> {logged_in, enabled, pull_only, running, phase, …, conflicts}
-    static let cloudConflict     = "cloud.conflict"      // {id, action: "pull"|"force_push"} -> {done}
+    static let cloudConflict     = "cloud.conflict"      // {id, action: "pull"|"force_push"|"keep"} -> {done}
+    static let cloudPendingChanges = "cloud.pending_changes" // {} -> {uploads: [{type, name, new}], deletes: [{name}]}
     static let cloudBundles      = "cloud.bundles"       // {} -> {bundles: [...]}
     static let cloudBundleCheck  = "cloud.bundle_check"  // {} -> cloud.bundles
     static let cloudBundleUpdate = "cloud.bundle_update" // {id} -> cloud.bundles

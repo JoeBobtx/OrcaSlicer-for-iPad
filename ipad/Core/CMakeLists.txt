@@ -42,14 +42,14 @@ ios_cut("${_ocsa}" "<< \" user_id=\" << (user_id_copy.empty() ? \"-\" : user_id_
 ios_cut("${_ocsa}" "<< \" response_body=\" << truncated_response;" "<< \" (iOS: response body not logged)\";")
 ios_cut("${_ocsa}" "\"OrcaCloudServiceAgent: set_user_session - user_id=\" << user_id << \", username=\" << username;" "\"OrcaCloudServiceAgent: set_user_session (iOS: user details not logged)\";")
 ios_cut("${_ocsa}" "\"get_shared_bundle: response: \" << response_body;" "\"get_shared_bundle: response received (iOS: body not logged)\";")
-# second audit: SimplyPrint's tokens are kept in the Keychain (CloudHosts.cpp), not in a plain simplyprint_oauth.json
+# second audit: SimplyPrint's tokens are kept in the Keychain (CloudHosts.cpp)
 ios_cut("${_utils}/SimplyPrint.cpp" "void SimplyPrint::load_oauth_credential()\n{" "#if 0 // iOS: CloudHosts.cpp\nvoid SimplyPrint::load_oauth_credential()\n{")
 ios_cut("${_utils}/SimplyPrint.cpp" "wxString SimplyPrint::get_test_ok_msg() const" "#endif\n\nwxString SimplyPrint::get_test_ok_msg() const")
 ios_cut("${_utils}/SimplyPrint.cpp" "boost::format(\"SimplyPrint: Got token info: %1%\") % body;" "\"SimplyPrint: token info received (iOS: body not logged)\";")
 ios_cut("${_utils}/SimplyPrint.cpp" "% r.error_message % body;" "% r.error_message % \"not logged\";")
 ios_cut("${_utils}/SimplyPrint.cpp" "    boost::nowide::remove(cred_file.c_str());\n" "    boost::nowide::remove(cred_file.c_str());\n    ios_forget_simplyprint();\n")
 ios_cut("${_utils}/SimplyPrint.cpp" "namespace Slic3r {\n" "namespace Slic3r {\nvoid ios_forget_simplyprint();   // CloudHosts.cpp\n")
-# round 4: the sign-in loopback (and SimplyPrint's) listens on 127.0.0.1 only, not on every interface of the iPad
+# round 4: the sign-in loopback (and SimplyPrint's) listens on 127.0.0.1 only
 # CURL 8: upstream compares the major and the minor version apart ("8.24" fails ">= 7 and >= 32"), which would pick the
 # old progress callback with the new one's function. And a printer's key stays on the printer (RedirectGuard.hpp).
 ios_cut("${_utils}/Http.cpp" "#if LIBCURL_VERSION_MAJOR >= 7 && LIBCURL_VERSION_MINOR >= 48" "#if LIBCURL_VERSION_NUM >= 0x073000")
@@ -64,8 +64,8 @@ ios_cut("${_utils}/Http.cpp" "			if (cancel.load()) {\n				// The abort comes fr
 
 ios_cut("${CMAKE_CURRENT_BINARY_DIR}/upstream/slic3r/GUI/HttpServer.hpp" "acceptor(io_service, {boost::asio::ip::tcp::v4(), server.port})"
         "acceptor(io_service, {boost::asio::ip::make_address_v4(\"127.0.0.1\"), server.port}) /* iOS: loopback only */")
-# iOS: the loopback takes Orca Cloud's sign-in code only (checked against its state). Upstream's older redirect with the
-# tokens in the address belongs to Bambu's network plugin, which the iPad does not have; it had no such check.
+# iOS: the loopback takes Orca Cloud's sign-in code only (checked against its state). The other redirect belongs to
+# Bambu's network plugin, which the iPad does not have.
 ios_cut("${CMAKE_CURRENT_BINARY_DIR}/upstream/slic3r/GUI/HttpServer.cpp" "if (boost::contains(url, \"access_token\")) {"
         "if (false && boost::contains(url, \"access_token\")) { // iOS: off")
 # iOS (v2.5.0-rc): LibVGCodeWrapper calls 3DScene.cpp's adjust_color_for_rendering (Core/ios/stubs/RenderColors.cpp)

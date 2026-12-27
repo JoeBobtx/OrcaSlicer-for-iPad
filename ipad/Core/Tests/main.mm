@@ -2953,7 +2953,7 @@ static void run_all()
             return st == errSecSuccess;
         };
         auto filament_listed = [&](NSString *name) -> BOOL {
-            for (NSDictionary *p in call(@"presets.list", @{@"type": @"filament"})[@"result"])
+            for (NSDictionary *p in call(@"presets.list", @{@"type": @"filament", @"all": @YES})[@"result"])   // whatever the printer
                 if ([p[@"name"] isEqual:name]) return YES;
             return NO;
         };
@@ -3196,6 +3196,163 @@ static void run_all()
             return (BOOL) (skipped && [d[@"no_new_write"] boolValue] && [d[@"state_pull_only"] boolValue] && [d[@"unsubscribe_refused"] boolValue] &&
                            [d[@"force_push_refused"] boolValue] && [d[@"skipped_delete"] boolValue] && [d[@"no_delete_sent"] boolValue] &&
                            [d[@"delete_sent_after"] boolValue]);
+        });
+
+        // a preset changed here and in the cloud: the pull asks instead of taking the cloud copy, in both modes
+        NSString *const kBoth = @"zz Core cloud both";
+        NSString *bothId = nil, *markSource = nil;
+        int marks = 0;
+        // a pull up to the end of its merge: a preset saved elsewhere in the meantime shows up
+        auto pull_merged = [&]() -> BOOL {
+            NSString *name = [NSString stringWithFormat:@"zz Core cloud mark %d", ++marks];
+            mock(@"POST", @"/__mock/seed", @{@"clone": markSource, @"name": name});
+            call(@"cloud.sync_pull", @{});
+            return until(40, [&] { return filament_listed(name); });
+        };
+        auto edit_both = [&](NSString *notes) {
+            NSError *e = nil;
+            call(@"presets.select", @{@"type": @"filament", @"name": kBoth, @"force": @YES}, &e);
+            call(@"config.set", @{@"type": @"filament", @"key": @"filament_notes", @"value": notes}, &e);
+            call(@"presets.save", @{@"type": @"filament", @"name": kBoth}, &e);
+            return (BOOL) (e == nil);
+        };
+        auto both_has = [&](NSString *notes) {
+            call(@"presets.select", @{@"type": @"filament", @"name": kBoth, @"force": @YES});
+            return (BOOL) [[NSString stringWithFormat:@"%@", call(@"config.get", @{@"type": @"filament"})[@"values"][@"filament_notes"]] containsString:notes];
+        };
+        auto pending = [&](NSString *kind) -> NSDictionary * {   // kBoth in cloud.pending_changes
+            for (NSDictionary *c in call(@"cloud.pending_changes", @{})[kind]) if ([c[@"name"] isEqual:kBoth]) return c;
+            return nil;
+        };
+        auto conflicts_of = [&](NSArray *list) {
+            NSMutableArray *found = [NSMutableArray array];
+            for (NSDictionary *c in list) if ([(c[@"data"] ?: c)[@"name"] isEqual:kBoth]) [found addObject:c[@"data"] ?: c];
+            return found;
+        };
+        auto open_conflicts = [&] { return conflicts_of(call(@"cloud.sync_status", @{})[@"conflicts"]); };
+
+        test(@"cloud changed on both sides, Download only (Keep, then Pull)", [&](NSMutableDictionary *d) {
+            if (!cloudIn) return NO;
+            call(@"cloud.set_pull_only", @{@"enabled": @NO});
+            d[@"saved"] = @(edit_both(@"base_1"));
+            d[@"listed_as_new"] = pending(@"uploads")[@"new"] ?: @NO;
+            call(@"cloud.sync_push", @{});
+            until(40, [&] { return (BOOL) ((bothId = write_of(@"create", kBoth, nil)[@"id"]) != nil && !pending(@"uploads")); });
+            if (!bothId) return NO;
+            markSource = bothId;
+            call(@"cloud.set_pull_only", @{@"enabled": @YES});
+            const NSUInteger writes = [mock(@"GET", @"/__mock/state", nil)[@"writes"] count];
+            // the cloud copy is unchanged: no question, and the change stays marked as not uploaded
+            edit_both(@"here_1");
+            const NSUInteger m0 = event_mark();
+            d[@"merged"] = @(pull_merged());
+            d[@"kept_unsent"] = @(both_has(@"here_1") && pending(@"uploads") && ![pending(@"uploads")[@"new"] boolValue]);
+            d[@"not_asked"] = @(conflicts_of(events_since(m0, @"cloud_conflict")).count == 0);
+            // changed there as well: asked, nothing replaced
+            mock(@"POST", @"/__mock/seed", @{@"touch": bothId, @"set": @{@"filament_notes": @"cloud_1"}});
+            const NSUInteger m1 = event_mark();
+            pull_merged();
+            NSArray *asked = conflicts_of(events_since(m1, @"cloud_conflict"));
+            NSDictionary *c = asked.firstObject;
+            d[@"asked_once"] = @(asked.count == 1 && open_conflicts().count == 1);
+            d[@"code"] = c[@"code"] ?: @0;
+            d[@"actions"] = c[@"actions"] ?: @[];
+            d[@"not_replaced"] = @(both_has(@"here_1"));
+            if (!c) return NO;
+            d[@"keep"] = call(@"cloud.conflict", @{@"id": c[@"id"], @"action": @"keep"})[@"done"] ?: @NO;
+            const NSUInteger m2 = event_mark();
+            pull_merged();
+            d[@"kept"] = @(both_has(@"here_1") && open_conflicts().count == 0 && conflicts_of(events_since(m2, @"cloud_conflict")).count == 0);
+            // yet another cloud version: asked again; Pull takes it
+            mock(@"POST", @"/__mock/seed", @{@"touch": bothId, @"set": @{@"filament_notes": @"cloud_2"}});
+            pull_merged();
+            c = open_conflicts().firstObject;
+            if (!c) { d[@"error"] = @"not asked about the next version"; return NO; }
+            d[@"pull"] = call(@"cloud.conflict", @{@"id": c[@"id"], @"action": @"pull"})[@"done"] ?: @NO;
+            d[@"pulled"] = @(until(40, [&] { return both_has(@"cloud_2"); }));
+            d[@"settled"] = @(!pending(@"uploads") && open_conflicts().count == 0);
+            d[@"no_write"] = @([mock(@"GET", @"/__mock/state", nil)[@"writes"] count] == writes);
+            return (BOOL) ([d[@"saved"] boolValue] && [d[@"listed_as_new"] boolValue] && [d[@"merged"] boolValue] && [d[@"kept_unsent"] boolValue] &&
+                           [d[@"not_asked"] boolValue] && [d[@"asked_once"] boolValue] && [d[@"code"] intValue] == -1 &&
+                           [d[@"actions"] isEqual:(@[@"pull", @"keep"])] && [d[@"not_replaced"] boolValue] && [d[@"keep"] boolValue] &&
+                           [d[@"kept"] boolValue] && [d[@"pull"] boolValue] && [d[@"pulled"] boolValue] && [d[@"settled"] boolValue] && [d[@"no_write"] boolValue]);
+        });
+
+        test(@"cloud changed on both sides, both ways (Force push)", [&](NSMutableDictionary *d) {
+            if (!bothId) return NO;
+            edit_both(@"here_2");
+            mock(@"POST", @"/__mock/seed", @{@"touch": bothId, @"set": @{@"filament_notes": @"cloud_3"}});
+            call(@"cloud.set_pull_only", @{@"enabled": @NO});
+            pull_merged();   // the push pass of this sync meets the same conflict (409): still one question
+            [NSThread sleepForTimeInterval:3];
+            NSArray *open = open_conflicts();
+            NSDictionary *c = open.firstObject;
+            d[@"asked_once"] = @(open.count == 1);
+            d[@"actions"] = c[@"actions"] ?: @[];
+            d[@"not_replaced"] = @(both_has(@"here_2"));
+            // a refused upload is still "not uploaded" on disk, so an app restart keeps asking too
+            NSString *info = nil;
+            for (NSString *rel in [NSFileManager.defaultManager enumeratorAtPath:[data stringByAppendingPathComponent:@"user"]])
+                if ([rel.lastPathComponent isEqual:[kBoth stringByAppendingString:@".info"]])
+                    info = [NSString stringWithContentsOfFile:[[data stringByAppendingPathComponent:@"user"] stringByAppendingPathComponent:rel] encoding:NSUTF8StringEncoding error:nil];
+            d[@"unsent_on_disk"] = @([info containsString:@"sync_info = update"]);
+            if (!c) return NO;
+            d[@"done"] = call(@"cloud.conflict", @{@"id": c[@"id"], @"action": @"force_push"})[@"done"] ?: @NO;
+            d[@"force_pushed"] = @(until(40, [&] { return (BOOL) (write_of(@"force_push", nil, bothId) != nil && !pending(@"uploads")); }));
+            pull_merged();
+            d[@"in_sync"] = @(both_has(@"here_2") && open_conflicts().count == 0);
+            return (BOOL) ([d[@"asked_once"] boolValue] && [d[@"actions"] isEqual:(@[@"pull", @"force_push"])] && [d[@"not_replaced"] boolValue] &&
+                           [d[@"unsent_on_disk"] boolValue] && [d[@"done"] boolValue] && [d[@"force_pushed"] boolValue] && [d[@"in_sync"] boolValue]);
+        });
+
+        test(@"cloud deleted here, Download only (stays deleted; a newer cloud copy wins)", [&](NSMutableDictionary *d) {
+            if (!bothId) return NO;
+            NSError *e = nil;
+            call(@"cloud.set_pull_only", @{@"enabled": @YES});
+            call(@"presets.select", @{@"type": @"filament", @"name": kBoth, @"force": @YES}, &e);
+            call(@"presets.delete", @{@"type": @"filament"}, &e);
+            if (e) d[@"delete_error"] = err_desc(e);
+            pull_merged();
+            d[@"stays_deleted"] = @(!filament_listed(kBoth));
+            d[@"listed_as_delete"] = @(pending(@"deletes") != nil);
+            mock(@"POST", @"/__mock/seed", @{@"touch": bothId, @"set": @{@"filament_notes": @"cloud_4"}});
+            pull_merged();
+            d[@"newer_is_back"] = @(filament_listed(kBoth) && both_has(@"cloud_4"));
+            d[@"delete_dropped"] = @(pending(@"deletes") == nil && write_of(@"delete", nil, bothId) == nil);
+            // deleted again and changed in the cloud before Download only is turned off: the pull comes first, so the delete isn't sent
+            call(@"presets.select", @{@"type": @"filament", @"name": kBoth, @"force": @YES}, &e);
+            call(@"presets.delete", @{@"type": @"filament"}, &e);
+            d[@"deleted_again"] = @(!filament_listed(kBoth) && pending(@"deletes") != nil);
+            mock(@"POST", @"/__mock/seed", @{@"touch": bothId, @"set": @{@"filament_notes": @"cloud_5"}});
+            call(@"cloud.set_pull_only", @{@"enabled": @NO});
+            d[@"back_when_turned_off"] = @(until(40, [&] { return (BOOL) (filament_listed(kBoth) && both_has(@"cloud_5")); }));
+            [NSThread sleepForTimeInterval:3];   // the sync's push and delete pass
+            d[@"delete_not_sent"] = @(pending(@"deletes") == nil && write_of(@"delete", nil, bothId) == nil);
+            call(@"cloud.set_pull_only", @{@"enabled": @YES});
+            return (BOOL) (!e && [d[@"stays_deleted"] boolValue] && [d[@"listed_as_delete"] boolValue] && [d[@"newer_is_back"] boolValue] &&
+                           [d[@"delete_dropped"] boolValue] && [d[@"deleted_again"] boolValue] && [d[@"back_when_turned_off"] boolValue] &&
+                           [d[@"delete_not_sent"] boolValue]);
+        });
+
+        test(@"cloud deleted there, changed here (Delete)", [&](NSMutableDictionary *d) {
+            if (!bothId) return NO;
+            edit_both(@"here_3");
+            mock(@"POST", @"/__mock/seed", @{@"clone": bothId, @"name": @"zz Core cloud mark source", @"id": @"0b8e6a52-7c0e-4d1b-9b57-0c7f6c1d2e3f"});
+            markSource = @"0b8e6a52-7c0e-4d1b-9b57-0c7f6c1d2e3f";
+            mock(@"POST", @"/__mock/seed", @{@"remove": bothId});
+            pull_merged();
+            d[@"kept"] = @(both_has(@"here_3"));
+            call(@"cloud.set_pull_only", @{@"enabled": @NO});
+            call(@"cloud.sync_push", @{});
+            NSDictionary *c = nil;
+            until(40, [&] { return (BOOL) ((c = open_conflicts().firstObject) != nil); });
+            d[@"code"] = c[@"code"] ?: @0;
+            d[@"actions"] = c[@"actions"] ?: @[];
+            if (c) d[@"done"] = call(@"cloud.conflict", @{@"id": c[@"id"], @"action": @"pull"})[@"done"] ?: @NO;   // the app's Delete
+            d[@"gone"] = @(until(40, [&] { return (BOOL) !filament_listed(kBoth); }));
+            call(@"cloud.set_pull_only", @{@"enabled": @YES});
+            return (BOOL) ([d[@"kept"] boolValue] && [d[@"code"] intValue] == -3 && [d[@"actions"] isEqual:(@[@"delete", @"force_push"])] &&
+                           [d[@"done"] boolValue] && [d[@"gone"] boolValue]);
         });
 
         // security audit (8): an error page that is not UTF-8 ended the app

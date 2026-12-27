@@ -35,11 +35,11 @@ LOCK = threading.RLock()
 
 def fresh():
     return {"codes": {}, "access": set(), "refresh": set(), "used_refresh": set(), "profiles": {}, "tombstones": {},
-            "subs": {}, "bundles": {}, "writes": [], "leaks": [], "refreshes": 0, "requests": 0, "clock": int(time.time() * 1000)}
+            "subs": {}, "bundles": {}, "writes": [], "leaks": [], "refreshes": 0, "requests": 0, "clock": int(time.time())}
 S = fresh()
 
-def tick():
-    S["clock"] = max(S["clock"] + 1, int(time.time() * 1000))
+def tick():   # seconds, as OrcaCloud sends them (the agent reads versions as 32-bit ints: milliseconds come out negative)
+    S["clock"] = max(S["clock"] + 1, int(time.time()))
     return S["clock"]
 
 def b64url(b):
@@ -176,6 +176,9 @@ class H(BaseHTTPRequestHandler):
                     if not pr: return self.send(404, {"error": "no such profile"})
                     pr["updated_time"] = tick(); pr["content"] = dict(pr["content"], **b.get("set", {}))
                     return self.send(200, summary(pr))
+                if "remove" in b:  # deleted in the cloud (as if from the desktop): the next update conflicts (-3)
+                    if not S["profiles"].pop(b["remove"], None): return self.send(404, {"error": "no such profile"})
+                    S["tombstones"][b["remove"]] = tick(); return self.send(200, {})
                 if "login_down" in b: S["login_down"] = bool(b["login_down"]); return self.send(200, {})
                 if "bad_body" in b: S["bad_body"] = bool(b["bad_body"]); return self.send(200, {})
                 if "auth_fail" in b:   # an expired login: every API call 401, every refresh rejected

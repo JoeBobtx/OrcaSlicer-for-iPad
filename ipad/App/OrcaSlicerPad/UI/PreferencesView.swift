@@ -48,13 +48,11 @@ struct PreferencesView: View {
                 Section {
                     Toggle("Stealth mode", isOn: Binding(get: { cloud.stealth }, set: { on in Task { await cloud.setStealth(on) } }))
                         .accessibilityIdentifier("stealth-mode")
-                    Toggle("Download only", isOn: Binding(get: { cloud.downloadOnly }, set: { on in
-                        cloud.downloadOnly = on
-                        if cloud.syncOn { Task { await cloud.answerSync(true) } }   // applies to the running sync
-                    }))
+                    Toggle("Download only", isOn: Binding(get: { cloud.downloadOnly && !cloud.turningOffDownloadOnly },
+                                                           set: { on in Task { await cloud.requestDownloadOnly(on) } }))
                     .accessibilityIdentifier("download-only")
                 } header: { Text("Orca Cloud") } footer: {
-                    Text("Stealth mode disables all cloud features, including Orca Cloud profile syncing. Users who prefer to work entirely offline can enable this option. Note: when Stealth mode is on, your user profiles are not backed up to Orca Cloud.\n\nDownload only: preset sync downloads your presets from Orca Cloud but never uploads or deletes there.")
+                    Text("Stealth mode disables all cloud features, including Orca Cloud profile syncing. Users who prefer to work entirely offline can enable this option. Note: when Stealth mode is on, your user profiles are not backed up to Orca Cloud.\n\nDownload only: preset sync downloads your presets from Orca Cloud but never uploads or deletes there. Turn it off to sync both ways: your changes and new presets are uploaded, and presets you delete here are deleted there. A list shows first what will be uploaded and deleted.")
                 }
                 Section {
                     Picker("Density", selection: $density.mode) {

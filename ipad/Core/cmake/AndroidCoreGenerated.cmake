@@ -698,6 +698,7 @@ add_custom_command(OUTPUT "${_cloud_inc}"
             --sub "Slic3r::PluginManager" "PluginManager" --sub "GUI::wxGetApp()" "wxGetApp()"
             --sub "sync_preset(&preset, force);" "sync_preset_gated(&preset, force);"
             --sub "process_delete_presets();" "process_delete_presets_gated();"
+            --sub "scan_orphaned_info_files();" "scan_orphaned_info_files(); g_merged = false;"
             --sub "int ret = m_agent->get_setting_list2(version, [this](auto info) {"
                   "sync_phase(\"pulling\"); int ret = m_agent->get_setting_list2(version, [this](auto info) { note_pulled(info);"
             --sub "finishFn(ret == 0);" "finishFn(ret == 0); sync_pulled(ret == 0);"
@@ -706,6 +707,8 @@ add_custom_command(OUTPUT "${_cloud_inc}"
             --sub "post_logout_to_webview(provider);" "post_logout_to_webview(provider); after_logout();"
             --sub "boost::this_thread::sleep_for(boost::chrono::milliseconds(500));"
                   "sync_tick(); boost::this_thread::sleep_for(boost::chrono::milliseconds(500));"
+            --sub "preset_bundle->load_user_presets(*app_config, user_presets, ForwardCompatibilitySubstitutionRule::Enable);"
+                  "hold_back_cloud(user_presets); preset_bundle->load_user_presets(*app_config, user_presets, ForwardCompatibilitySubstitutionRule::Enable);"
             on_http_error enable_user_preset_folder check_privacy_update reload_settings remove_user_presets
             maybe_migrate_user_presets_on_login check_preset_parent_available add_pending_vendor_preset load_pending_vendors
             sync_preset update_single_bundle sync_bundle check_bundle_updates unsubscribe_bundle start_sync_user_preset

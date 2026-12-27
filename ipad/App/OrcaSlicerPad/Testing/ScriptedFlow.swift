@@ -694,8 +694,28 @@ enum ScriptedFlow {
 
         // Then Download only off (mock cloud only) for the push, pull and conflict steps: the mock
         // cloud starts empty, so the saved preset is pushed, a cloud copy is seeded and pulled.
-        cloud.downloadOnly = false
-        await cloud.answerSync(true)
+        // Turning it off lists what will be uploaded first; Cancel leaves it on, Turn Off sends it.
+        func uploadsAsked() async -> UIAlertController? {
+            await cloud.requestDownloadOnly(false)
+            guard await wait(5, { vc.topPresenter.view.accessibilityIdentifier == "cloudUploads" }) else { return nil }
+            try? await Task.sleep(for: .milliseconds(500))
+            return vc.topPresenter as? UIAlertController
+        }
+        let asksFor = app.engine.isMock ? "Cloud PLA @Mock" : cloudTestPreset
+        let list1 = await uploadsAsked()
+        await screen("10c-cloud-uploads")
+        let listOK = list1?.message?.contains(asksFor) == true && list1?.actions.map { $0.title ?? "" } == ["Cancel", "Turn Off"]
+        let held = cloud.downloadOnly && cloud.turningOffDownloadOnly
+        list1?.dismiss(animated: false)
+        await cloud.finishTurnOff(false)   // Cancel
+        try? await Task.sleep(for: .seconds(2))
+        let writes2 = await cloudWrites(app), stillOn = cloud.downloadOnly && cloud.pullOnly && !cloud.turningOffDownloadOnly
+        let list2 = await uploadsAsked()
+        list2?.dismiss(animated: false)
+        await cloud.finishTurnOff(true)    // Turn Off
+        let off = await wait(5) { !cloud.pullOnly && !cloud.downloadOnly && !cloud.turningOffDownloadOnly }
+        check("cloud-uploads-list", listOK && held && stillOn && writes2 == writes1 && list2 != nil && off,
+              "turning Download only off lists \(asksFor): \(listOK), nothing changes before the answer: \(held); Cancel: still on \(stillOn), cloud writes \(writes1) → \(writes2); Turn Off: off \(off)")
         var pullBase = 0
         #if DEBUG
         if !app.engine.isMock {
@@ -786,6 +806,32 @@ enum ScriptedFlow {
         await screen("10e-preset-bundle")
         vc.topPresenter.dismiss(animated: false)
         _ = await wait(3) { vc.presentedViewController == nil }
+
+        // Download only meets a newer cloud copy of a preset changed here: Pull or Keep, never a silent overwrite.
+        if app.engine.isMock {
+            check("cloud-keep", true, "mock engine: covered by the real core")
+        } else {
+            cloud.downloadOnly = true
+            await cloud.answerSync(true)
+            await makeConflict(app)
+            let mine = JSON.string(JSON.dict(try? await app.engine.call(Cmd.configGet, ["type": "print"]), "values"), "wall_loops")
+            let before = await cloudWrites(app)
+            await cloud.syncPresets()
+            let asked = await wait(30) { vc.topPresenter.view.accessibilityIdentifier == "cloudConflict" }
+            if asked { try? await Task.sleep(for: .milliseconds(500)); await screen("10f-cloud-keep") }
+            let titles = (vc.topPresenter as? UIAlertController)?.actions.map { $0.title ?? "" } ?? []
+            if asked { vc.topPresenter.dismiss(animated: false) }
+            let kid = JSON.string(cloud.conflicts.first ?? cloud.lastConflict, "id")
+            if !kid.isEmpty { await cloud.resolve(kid, action: "keep") }
+            await cloud.syncPresets()   // the same cloud version doesn't ask again
+            _ = await wait(15) { !cloud.syncing }
+            try? await Task.sleep(for: .seconds(3))
+            let again = vc.topPresenter.view.accessibilityIdentifier == "cloudConflict" || !cloud.conflicts.isEmpty
+            let now = JSON.string(JSON.dict(try? await app.engine.call(Cmd.configGet, ["type": "print"]), "values"), "wall_loops")
+            let after = await cloudWrites(app)
+            check("cloud-keep", asked && titles == ["Pull", "Keep", "Later"] && !again && now == mine && !mine.isEmpty && after == before,
+                  "newer cloud copy under Download only: asked \(asked) \(titles); after Keep: wall loops \(mine) → \(now), asked again \(again), cloud writes \(before) → \(after)")
+        }
 
         // An expired login (core: `cloud` with the signed-out state): the account UI and the sync
         // state clear. The mock drives it; r4-core's tests cover the 401 and expiry paths.
