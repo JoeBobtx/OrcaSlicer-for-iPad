@@ -91,4 +91,6 @@ It stands on the work of others:
 - **[orcaslicer-android](https://github.com/LucasCoraca/orcaslicer-android)** by Lucas Coraca, the Android port. Much of the C++ layer between the engine and the app comes from it.
 - The libraries in **[THIRD_PARTY_NOTICES.md](../ipad/THIRD_PARTY_NOTICES.md)**.
 
+The iPad port itself is made by JoeBob ([JoeBobtx](https://github.com/JoeBobtx)) and Claude, an AI model made by Anthropic, working together as a team. JoeBob leads the project and tests it on a real iPad, and Claude writes the port's new code. It is not an Anthropic project.
+
 "OrcaSlicer" and its logo belong to their owners. They are used here to say what this program is a port of, not to suggest that they endorse it. All other product names belong to their owners too.
