@@ -198,11 +198,18 @@ static void test(NSString *name, std::function<BOOL(NSMutableDictionary *)> fn)
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     const CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
     BOOL ok = NO;
+    const NSUInteger mark = event_mark();
     @try {
         ok = fn(d);
     } @catch (NSException *ex) {
         d[@"exception"] = ex.reason ?: @"?";
     }
+    // D51: AppConfig::save() off the engine thread throws, and the app shows it as an error; no call may do that
+    for (NSDictionary *ev in events_since(mark, @"error"))
+        if ([ev[@"data"][@"message"] containsString:@"from a worker thread"]) {
+            ok = NO;
+            d[@"worker_thread"] = [NSString stringWithFormat:@"%@: %@", ev[@"data"][@"where"], ev[@"data"][@"message"]];
+        }
     record(name, ok, (CFAbsoluteTimeGetCurrent() - t0) * 1000, d);
 }
 
@@ -11926,6 +11933,54 @@ static void run_all()
         d[@"section_pixels"] = @(cut);
         check(cut < whole / 2, @"the section view cuts the seams");
         for (NSDictionary *role in roles) if ([role[@"visible"] boolValue]) set(@{@"toggle_role": role[@"role"]});
+        main_sync(^{ [V setPreview:NO plate:0]; });
+        d[@"fails"] = fails;
+        return (BOOL) (fails.count == 0);
+    });
+    // D51: a legend pick is saved for "Last used" (preview_last_view_type) without stopping the drawing: AppConfig::save()
+    // throws off the engine thread, so a save by the drawing itself failed every frame until preview.info ran
+    test(@"D51 Preview legend pick: the next frames draw, no error, the pick is in the settings file", [&](NSMutableDictionary *d) {
+        if (!fresh_project(@[model(@"cube20.stl")])) return NO;
+        NSMutableArray *fails = [NSMutableArray array];
+        auto check = [&](BOOL ok, NSString *what) { if (!ok) [fails addObject:what]; };
+        d[@"slice"] = slice_and_wait(0, 300)[@"state"] ?: @"?";
+        main_sync(^{ [V setPreview:YES plate:0]; });
+        render(nil, kW * 2, kH * 2);   // the first Preview frame loads the result
+        NSString *const file = [[gDocs stringByAppendingPathComponent:@"orca-data"] stringByAppendingPathComponent:@"OrcaSlicer.conf"];
+        auto saved = [&]() -> NSString * {
+            NSString *text = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil] ?: @"";
+            NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"\"preview_last_view_type\"\\s*:\\s*\"([a-z_]*)\"" options:0 error:nil];
+            NSTextCheckingResult *m = [re firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
+            return m ? [text substringWithRange:[m rangeAtIndex:1]] : @"";
+        };
+        NSData *before = nil;
+        render(nil, kW * 2, kH * 2, &before);
+        NSMutableArray *seen = [NSMutableArray array];
+        const std::vector<std::pair<int, NSString *>> picks = {{3, @"speed"}, {5, @"height"}, {1, @"feature_type"}};
+        for (const auto &pick : picks) {
+            const int type = pick.first;
+            NSString *const name = pick.second;
+            const NSUInteger mark = event_mark();
+            main_sync(^{ [V previewSet:@{@"view_type": @(type)}]; });
+            NSData *after = nil;
+            NSDictionary *first = nil, *last = nil;
+            for (int k = 0; k < 4; ++k) {   // frames only: no preview.info, which saved the pick on the engine thread
+                last = render(nil, kW * 2, kH * 2, &after);
+                if (!first) first = last;
+            }
+            const NSInteger px = pixels_changed(before, after);
+            call(@"core.info", @{});   // the engine thread is past the save
+            NSMutableArray *errors = [NSMutableArray array];
+            for (NSDictionary *ev in events_since(mark, @"error")) [errors addObject:ev[@"data"][@"message"] ?: @"?"];
+            NSString *const now = saved();
+            [seen addObject:@{@"pick": name, @"saved": now, @"errors": @(errors.count), @"error": errors.firstObject ?: @"", @"pixels": @(px),
+                              @"segments": @[first[@"segments"] ?: @-1, last[@"segments"] ?: @-1]}];
+            check(errors.count == 0, [NSString stringWithFormat:@"%@: no error", name]);
+            check([now isEqualToString:name], [NSString stringWithFormat:@"%@: saved", name]);
+            check([first[@"segments"] integerValue] > 0 && px > 200, [NSString stringWithFormat:@"%@: drawn", name]);
+            before = after;
+        }
+        d[@"picks"] = seen;
         main_sync(^{ [V setPreview:NO plate:0]; });
         d[@"fails"] = fails;
         return (BOOL) (fails.count == 0);

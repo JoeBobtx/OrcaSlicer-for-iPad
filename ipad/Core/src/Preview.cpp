@@ -423,15 +423,14 @@ void Preview::update()
         Host::event("preview", info());
     }
     if (m_has_data) update_marker_flag();
-    // ORCA: remember the legend's pick so the "Last used" preview default can restore it (app_config "preview_last_view_type");
-    // the draw thread only tries the engine lock, a busy engine saves it on a later frame
+    // ORCA: remember the legend's pick so the "Last used" preview default can restore it (app_config "preview_last_view_type").
+    // The draw thread runs this too, and AppConfig::save() throws off the engine thread (2.5.4 saves from the UI thread only)
     if (!m_save_last_view_type.empty()) {
-        std::unique_lock<std::recursive_mutex> lock(Core::get().mutex, std::try_to_lock);
-        if (lock.owns_lock()) {
-            Core::get().app_config->set("preview_last_view_type", m_save_last_view_type);
+        Core::call_after([type = m_save_last_view_type] {
+            Core::get().app_config->set("preview_last_view_type", type);
             Core::get().app_config->save();
-            m_save_last_view_type.clear();
-        }
+        });
+        m_save_last_view_type.clear();
     }
 }
 

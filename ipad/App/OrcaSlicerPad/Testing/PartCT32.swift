@@ -7,7 +7,8 @@ import Combine
 /// - t32-types: 16 view types in 2.5.1's order; Speed shows its colour scale (title, 11 descending steps, the Travel
 ///   option row), Layer Height another scale, Line Type the role stats (Line Type / Time / % / Usage columns); the fold
 ///   arrow hides the sections and a pick unfolds them. Every pick must land with the first finger while a preview.info
-///   refresh arrives during the touch (the open menu must not be rebuilt under it: `LegendViewTypeMenu.builds`).
+///   refresh arrives during the touch (the open menu must not be rebuilt under it: `LegendViewTypeMenu.builds`). No
+///   pick may bring up an error message (D51).
 /// - t32-toggle: hiding the Custom role narrows the Width scale (or, without one, a role's eye only); the Travel option
 ///   widens the Speed scale and back; Line Type shows every role again.
 /// - t32-pref: Preferences > G-code Preview > Default view type (the core's combo, Automatic / Last used / the types):
@@ -196,6 +197,9 @@ extension ScriptedFlow {
 
         if want("t32-types") {
             var notes: [String] = ["sliced \(loaded), \(app.preview.layers.count) layers"]
+            // D51: no pick may bring up an error (each toast once, also one that is gone again before the check)
+            var errors: [String] = [], seenToasts = Set(app.toasts.map(\.id))
+            let errorWatch = app.$toasts.sink { for t in $0 where seenToasts.insert(t.id).inserted && t.isError { errors.append(t.text) } }
             let want16 = ["Summary", "Line Type", "Filament", "Speed", "Actual Speed", "Acceleration", "Jerk", "Layer Height", "Line Width",
                           "Flow", "Actual Flow", "Layer Time", "Layer Time (log)", "Fan Speed", "Temperature", "Pressure Advance"]
             let names = lg().viewTypes.map(\.name)
@@ -236,7 +240,9 @@ extension ScriptedFlow {
             if !menuNotes.isEmpty { notes.append("menu: " + menuNotes.joined(separator: ", ")) }
             notes.append("\(refreshes) preview.info refreshes under the finger, menu rebuilt under it \(touchBuilds)×")
             if !fingers { notes.append("probe: " + probeNotes.joined(separator: " | ")) }
-            check("t32-types", loaded && order && speedOK && heightOK && typeOK && folded && unfolded && fingers, notes.joined(separator: "; "))
+            errorWatch.cancel()
+            notes.append("error messages \(errors.count)\(errors.first.map { ": \($0)" } ?? "")")
+            check("t32-types", loaded && order && speedOK && heightOK && typeOK && folded && unfolded && fingers && errors.isEmpty, notes.joined(separator: "; "))
         }
 
         if want("t32-toggle") {

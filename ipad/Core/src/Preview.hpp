@@ -117,7 +117,7 @@ private:
     void apply_default_view_type(const std::string &preference, const std::string &last);
     void apply_viewer_updates();   // iOS: libvgcode's pending colour / range updates (it applies them when it renders)
     std::string m_applied_default_view_type_key;   // GCodeViewer::m_applied_default_view_type_key
-    std::string m_save_last_view_type;             // a legend pick for preview_last_view_type, saved once the engine is free
+    std::string m_save_last_view_type;             // a legend pick for preview_last_view_type, saved on the engine thread
     void load();
     void apply(const nlohmann::json &a);
     // T34: the moves slider (GCodeViewer's horizontal IMSlider, one thumb): the enabled moves collapsed as
