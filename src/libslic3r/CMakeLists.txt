@@ -801,6 +801,9 @@ endif ()
 
 if (TARGET OpenVDB::openvdb)
     target_link_libraries(libslic3r PRIVATE OpenVDB::openvdb)
+else ()
+    # iOS round 1 builds without OpenVDB: SLA/Hollowing.cpp compiles stubs that throw.
+    target_compile_definitions(libslic3r PRIVATE ORCA_NO_OPENVDB)
 endif()
 
 if (SLIC3R_CAD)

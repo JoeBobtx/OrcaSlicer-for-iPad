@@ -14,10 +14,17 @@
 #include <limits>
 #include <mutex>
 #include <numeric>
+#ifndef ORCA_NO_OPENVDB
 #include <openvdb/openvdb.h>
+#endif
 #include <optional>
 
+#ifndef ORCA_NO_OPENVDB
 #include <libslic3r/OpenVDBUtils.hpp>
+#else
+// Built without OpenVDB (iOS, round 1): SLA hollowing is unavailable and throws.
+#include <libslic3r/Exception.hpp>
+#endif
 #include <libslic3r/TriangleMesh.hpp>
 #include <libslic3r/TriangleMeshSlicer.hpp>
 #include <libslic3r/SLA/Hollowing.hpp>
@@ -43,8 +50,10 @@ namespace sla {
 
 struct Interior {
     indexed_triangle_set mesh;
+#ifndef ORCA_NO_OPENVDB
     openvdb::FloatGrid::Ptr gridptr;
     mutable std::optional<openvdb::FloatGrid::ConstAccessor> accessor;
+#endif
 
     double closing_distance = 0.;
     double thickness = 0.;
@@ -56,8 +65,10 @@ struct Interior {
     void reset_accessor() const  // This resets the accessor and its cache
     // Not a thread safe call!
     {
+#ifndef ORCA_NO_OPENVDB
         if (gridptr)
             accessor = gridptr->getConstAccessor();
+#endif
     }
 };
 
@@ -76,6 +87,7 @@ const indexed_triangle_set &get_mesh(const Interior &interior)
     return interior.mesh;
 }
 
+#ifndef ORCA_NO_OPENVDB
 static InteriorPtr generate_interior_verbose(const TriangleMesh & mesh,
                                              const JobController &ctl,
                                              double min_thickness,
@@ -126,6 +138,17 @@ static InteriorPtr generate_interior_verbose(const TriangleMesh & mesh,
 
     return interior;
 }
+
+#else
+static InteriorPtr generate_interior_verbose(const TriangleMesh & mesh,
+                                             const JobController &ctl,
+                                             double min_thickness,
+                                             double voxel_scale,
+                                             double closing_dist)
+{
+    throw Slic3r::RuntimeError("SLA hollowing needs OpenVDB, which this build does not include");
+}
+#endif
 
 InteriorPtr generate_interior(const TriangleMesh &   mesh,
                               const HollowingConfig &hc,
@@ -332,8 +355,10 @@ void hollow_mesh(TriangleMesh &mesh, const Interior &interior, int flags)
 {
     if (mesh.empty() || interior.mesh.empty()) return;
 
+#ifndef ORCA_NO_OPENVDB
     if (flags & hfRemoveInsideTriangles && interior.gridptr)
         remove_inside_triangles(mesh, interior);
+#endif
 
     mesh.merge(TriangleMesh{interior.mesh});
 }
@@ -343,6 +368,9 @@ void hollow_mesh(TriangleMesh &mesh, const Interior &interior, int flags)
 // the model surface.
 static double get_distance_raw(const Vec3f &p, const Interior &interior)
 {
+#ifdef ORCA_NO_OPENVDB
+    throw Slic3r::RuntimeError("SLA hollowing needs OpenVDB");
+#else
     assert(interior.gridptr);
 
     if (!interior.accessor) interior.reset_accessor();
@@ -352,6 +380,7 @@ static double get_distance_raw(const Vec3f &p, const Interior &interior)
         {v.x(), v.y(), v.z()});
 
     return interior.accessor->getValue(grididx) ;
+#endif
 }
 
 struct TriangleBubble { Vec3f center; double R; };
