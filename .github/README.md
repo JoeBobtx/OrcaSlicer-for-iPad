@@ -14,10 +14,25 @@
 - **The same engine.** It slices with OrcaSlicer 2.5.4's own code. In our comparison with the desktop program, 21 test models came out equal in layers, filament and seams.
 - **The same settings and profiles.** All of OrcaSlicer's printer, filament and process profiles are included, with the same settings pages, rules and wording. Projects (`.3mf`) open on both sides.
 - **The same tools.** Move, rotate, scale, cut, paint supports and seams, colour painting, text, SVG, measuring, assembly, variable layer height, sketch-based design, calibrations and more.
-- **Made for touch.** Fingers, Apple Pencil, trackpad, mouse and keyboard all work, in landscape and portrait.
+- **Made for the iPad.** You can use your fingers, an Apple Pencil, a keyboard, a mouse or a trackpad. See [iPad features](#ipad-features).
 - **Drawn with Metal.** A preview with 8.8 million vertices runs at about 100 frames per second on an M4 iPad Pro.
 - **Python plugins**, with the limits below.
 - **Orca Cloud** sign-in and preset sync, if you want it.
+
+## iPad features
+
+- **Touch.** One finger turns the view, two fingers move and zoom it, and a long press opens a model's menu. Small buttons react to a finger-sized area around them. Swiping three fingers left or right undoes or redoes.¹
+- **Apple Pencil.** Paint supports, seams and colours, or sketch, with the Pencil while a finger moves the view. Your resting palm does nothing. In the paint tools, a double tap switches to the eraser and back. Squeezing a Pencil Pro opens a menu at its tip.
+- **Keyboard.¹** OrcaSlicer's keyboard shortcuts work, and you can change them. The desktop program's menus are in the iPad's menu bar.
+- **Mouse and trackpad.¹** Scroll or pinch to zoom, right-click for menus, and point at a button to see what it does. The controls get more compact while you use a pointer.
+- **Portrait, landscape and window sizes.¹** The layout follows the size of the window. In portrait, a tool's panel moves below the model.
+- **Files.** Open models and projects from the Files app, or drop them on the window.¹ Your projects can be kept in a folder you choose, such as one in iCloud Drive.
+- **Speed.** The 3D view draws at up to 120 frames per second, and iPadOS can run the app in Game Mode.
+- **More than one window.²** File > New Window opens another window on the same project, so one can show Prepare and the other Preview.
+- **External monitor.²** On an iPad that can extend its desktop to a monitor, you can move a window there and it adapts to that screen. There is no special second-screen view yet, such as a Preview that opens on the monitor by itself.
+
+¹ Passed our tests in the iPad Simulator, but nobody has confirmed it on a real iPad yet.<br>
+² Built in, but not tested yet.
 
 ## What doesn't work yet
 
@@ -40,7 +55,8 @@ Some things can't work unless Apple or Bambu Lab changes something:
 - **Other iPads.** The only real iPad it has run on is an 11-inch iPad Pro with an M4 chip. An iPad with less memory may not manage big models.
 - **Reading the loaded filaments from the printer** was only tested with simulated printers.
 - **Orca Cloud.** Signing in works. Syncing both ways was only tested against a simulated server. The app starts with "Download only", which writes nothing to your account. If you turn that off, try it with one test preset first.
-- **Keyboard, mouse, trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad.
+- **Keyboard, mouse, trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad. The same goes for the other [iPad features](#ipad-features) marked ¹.
+- **External monitors and more than one window** haven't been tested yet.
 - **The build instructions.** Every step has been used, but not yet all in a row from a fresh download. If one fails, please tell us which.
 
 **Limits you will notice**
