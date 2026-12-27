@@ -988,6 +988,49 @@ fragment float4 path_cut_fragment(PathOut point [[stage_in]], const device Segme
     return path_color(in, true, frame, shadow_map);
 }
 
+// libvgcode's Options shaders: a diamond of 16 sides for each seam, retraction, filament change... (MetalRenderer.mm, draw_options),
+// a little towards the camera so that it shows on the extrusion it sits in; the section view hides a mark whole, by its centre
+struct OptionMark {
+    packed_float3 p;
+    half          width;
+    half          height;
+    uchar4        color;
+    uint          layer;
+};
+struct OptionOut {
+    float4 position [[position]];
+    float3 color;
+};
+constant float OPTION_SCALE = 0.75;    // scaling_factor on Apple systems
+constant float OPTION_BIAS = 0.1;
+
+vertex OptionOut option_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                               const device OptionMark *marks [[buffer(0)]],
+                               constant FrameUniforms &frame [[buffer(1)]],
+                               constant PathUniforms &paths [[buffer(3)]])
+{
+    const uint index = paths.first + iid;
+    const OptionMark m = marks[index];
+    OptionOut out = {};
+    const float3 center = float3(m.p) - float3(0.0, 0.0, 0.5 * m.height);
+    if (dot(paths.clip, float4(center, 1.0)) < 0.0) {   // cut away: no area
+        out.position = float4(0, 0, 0, 1);
+        return out;
+    }
+    const float  turn = float(vid - 2) * (M_PI_F / 8.0);
+    const float3 normal = vid < 2 ? float3(0.0, 0.0, vid == 0 ? 1.0 : -1.0) : float3(cos(turn), sin(turn), 0.0);
+    const float3 pos = center + 0.5 * OPTION_SCALE * normal * float3(m.width, m.width, m.height);
+    float4 eye = frame.view * float4(pos, 1.0);
+    eye.z += OPTION_BIAS;
+    out.position = frame.projection * eye;
+    const float3 n = normalize((frame.view * float4(normal, 0.0)).xyz);
+    const float light = 0.3 + 0.25 + 0.6 * 0.8 * max(dot(n, LIGHT_TOP_DIR), 0.0) + 0.6 * 0.3 * max(dot(n, LIGHT_FRONT_DIR), 0.0) +
+                        0.6 * 0.125 * pow(max(dot(-normalize(eye.xyz), reflect(-LIGHT_TOP_DIR, n)), 0.0), 20.0);
+    out.color = (m.layer < paths.grey_below && index != paths.kept ? float3(64.0) : float3(m.color.rgb)) / 255.0 * light;
+    return out;
+}
+fragment float4 option_fragment(OptionOut in [[stage_in]]) { return float4(clamp(in.color, 0.0, 1.0), 1.0); }
+
 // Segments_Shadow_Caster_Vertex_Shader: one light-facing ribbon per segment into the shadow map (shadow_fragment clips
 // it); draw.view_model is the light's clip matrix, draw.color.xyz the direction to the light. Ours runs through the
 // centre line path_vertex draws (half a height under the path's points).

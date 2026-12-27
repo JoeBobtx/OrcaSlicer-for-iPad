@@ -76,6 +76,8 @@ struct PathUniforms {      // OrcaCore.metal's
     uint32_t first, last, grey_below, kept, width, height, levels, source;
     simd_float4 clip;
 };
+struct OptionMark { float p[3]; __fp16 width, height; uint8_t color[4]; uint32_t layer; };   // OrcaCore.metal's
+static_assert(sizeof(OptionMark) == 24, "OptionMark layout must match OrcaCore.metal");
 static_assert(sizeof(PathUniforms) == 48, "PathUniforms layout must match OrcaCore.metal");
 constexpr NSUInteger PATH_BATCH = 64, PATH_BLOCK = 256, PATH_CHUNK = 16, PATH_LEVELS = 8;
 constexpr size_t     PATH_CULL_MIN = 20000;    // fewer segments are drawn as they are
@@ -256,6 +258,13 @@ struct MetalRenderer::Impl
     simd_float4x4       last_view_projection = matrix_identity_float4x4;
     size_t              segment_count = 0;
     size_t              path_signature = 0;
+    // libvgcode's options: the marks of seams, retractions, filament changes, pauses... drawn after the segments
+    id<MTLRenderPipelineState> option_pso = nil;
+    id<MTLBuffer>       options = nil, option_indices = nil;
+    std::vector<uint32_t> option_vertices;
+    size_t              option_first = 0, option_count = 0;   // the range, as the segments'
+    uint32_t            option_kept = UINT32_MAX;
+    void draw_options(id<MTLRenderCommandEncoder> enc, PathUniforms pu);
     // T59, GCodeViewer::m_paths_bounding_box (the extrusions of the whole G-code) with its top at the highest enabled
     // layer (_render_shadows' toolpath casters); undefined when there is nothing to cast
     Slic3r::BoundingBoxf3 paths_box;
@@ -407,6 +416,13 @@ bool MetalRenderer::Impl::setup(id<MTLDevice> dev)
     }
     path_pso = pipeline(@"path_vertex", @"path_fragment", nil, false);
     path_cut_pso = pipeline(@"path_vertex", @"path_cut_fragment", nil, false);
+    option_pso = pipeline(@"option_vertex", @"option_fragment", nil, false);
+    {   // OptionTemplate.cpp's diamond: vertex 0 its top, 1 its bottom, 2 to 17 the ring
+        uint16_t indices[96], *at = indices;
+        for (uint16_t k = 0; k < 16; ++k)
+            for (const int i : {0, 2 + k, 2 + (k + 1) % 16, 1, 2 + (k + 1) % 16, 2 + k}) *at++ = uint16_t(i);
+        option_indices = [device newBufferWithBytes:indices length:sizeof indices options:MTLResourceStorageModeShared];
+    }
     {   // T82; a GPU without these functions draws every segment
         NSError *e = nil;
         auto kernel = [&](NSString *name) -> id<MTLComputePipelineState> {
@@ -729,9 +745,10 @@ void MetalRenderer::Impl::update_paths()
     auto lock = pv.lock_viewer();
     libvgcode::Viewer *v = pv.viewer();
     if (!v || v->get_vertices_count() < 2) {
-        segments = nil;
+        segments = options = nil;
         segment_vertices.clear();
-        segment_first = segment_count = 0;
+        option_vertices.clear();
+        segment_first = segment_count = option_first = option_count = 0;
         path_signature = segments_key = 0;
         path_visible[0] = path_visible[1] = path_found = path_fresh = path_stamps = nil;
         paths_box = Slic3r::BoundingBoxf3();
@@ -766,7 +783,7 @@ void MetalRenderer::Impl::update_paths()
     const size_t key = sig;                                            // what the segments and their colours depend on
     mix(vis[0]); mix(vis[1]); mix(lay[0]); mix(lay[1]);
     mix(top_only); mix(full[0]); mix(full[1]);
-    if (sig == path_signature && segments) return;
+    if (sig == path_signature) return;
     path_signature = sig;
     {   // T59: GCodeViewer::load's m_paths_bounding_box (get_extrusion_bounding_box of these roles), then _render_shadows
         // lowers its top to the highest enabled layer (corner by corner: a single layer print keeps a zero Z extent)
@@ -783,11 +800,13 @@ void MetalRenderer::Impl::update_paths()
             }
         }
     }
-    if (key != segments_key || !segments) {
+    if (key != segments_key) {
         segments_key = key;
-        const bool travels = v->is_option_visible(libvgcode::EOptionType::Travels);
+        const bool travels = v->is_option_visible(libvgcode::EOptionType::Travels), wipes = v->is_option_visible(libvgcode::EOptionType::Wipes);
         std::vector<Segment> out;
+        std::vector<OptionMark> marks;
         segment_vertices.clear();
+        option_vertices.clear();
         out.reserve(v->get_vertices_count());
         segment_vertices.reserve(v->get_vertices_count());
         // libvgcode's is_line and is_joint (ViewerImpl.cpp): the lines that meet at vertex i, also across the vertex repeated in
@@ -814,15 +833,25 @@ void MetalRenderer::Impl::update_paths()
         };
         for (size_t i = 1; i < count; ++i) {
             const libvgcode::PathVertex &cur = v->get_vertex_at(i);
+            if (cur.is_option()) {
+                if (!v->is_option_visible(libvgcode::move_type_to_option(cur.type))) continue;
+                const libvgcode::Color c = v->get_vertex_color(cur);
+                marks.push_back({{cur.position[0], cur.position[1], cur.position[2]}, __fp16(cur.width), __fp16(cur.height), {c[0], c[1], c[2], 255}, cur.layer_id});
+                option_vertices.push_back(uint32_t(i));
+                continue;
+            }
             const bool extrusion = cur.is_extrusion() && v->is_extrusion_role_visible(cur.role);
             const bool travel = travels && cur.is_travel();
-            if ((!extrusion && !travel) || !line(i - 1)) continue;
+            const bool wipe = wipes && cur.is_wipe();
+            if ((!extrusion && !travel && !wipe) || !line(i - 1)) continue;
             const libvgcode::PathVertex &prev = v->get_vertex_at(i - 1);
             const libvgcode::Color c = v->get_vertex_color(cur);
             Segment s;
             for (int k = 0; k < 3; ++k) { s.p0[k] = prev.position[k]; s.p1[k] = cur.position[k]; }
-            s.width = extrusion ? cur.width : 0.05f;
-            s.height = extrusion ? cur.height : 0.05f;
+            const float thin = travel ? v->get_travels_radius() : v->get_wipes_radius();
+            s.width = extrusion ? cur.width : thin;
+            s.height = extrusion ? cur.height : thin;
+            if (!extrusion) { s.p0[2] += 0.5f * thin; s.p1[2] += 0.5f * thin; }   // only extrusions lie half a height under their points
             s.color[0] = c[0]; s.color[1] = c[1]; s.color[2] = c[2]; s.color[3] = 255;
             s.layer = cur.layer_id;
             cap(i - 1, s.caps);
@@ -831,6 +860,7 @@ void MetalRenderer::Impl::update_paths()
             segment_vertices.push_back(uint32_t(i));
         }
         segments = out.empty() ? nil : [device newBufferWithBytes:out.data() length:out.size() * sizeof(Segment) options:MTLResourceStorageModeShared];
+        options = marks.empty() ? nil : [device newBufferWithBytes:marks.data() length:marks.size() * sizeof(OptionMark) options:MTLResourceStorageModeShared];
         path_boxes = out.size() < PATH_CULL_MIN ? nil : chunk_boxes(out);
         path_visible[0] = path_visible[1] = path_found = path_fresh = path_stamps = nil;   // cull_paths makes them for the new count
         path_listed = false;
@@ -844,6 +874,34 @@ void MetalRenderer::Impl::update_paths()
     path_grey_below = grey_below;    // the shader's: decode_color's rgb = vec3(64.0)
     const auto kept = kept_vertex < size_t(UINT32_MAX) ? std::lower_bound(begin, end, uint32_t(kept_vertex)) : end;
     path_kept = kept != end && *kept == kept_vertex ? uint32_t(kept - begin) : UINT32_MAX;
+    // the options of update_enabled_entities' range, [low, high): one more step shows the mark at the tool's position, and a
+    // single layer of a spiral vase starts one step earlier
+    size_t low = top_only ? full[0] : vis[0], high = vis[1];
+    if (high + 1 < v->get_vertices_count() && v->get_vertex_at(high).is_option()) ++high;
+    if (v->is_spiral_vase_mode() && lay[0] > 0 && lay[0] == lay[1] && low > 0) --low;
+    const auto marks = option_vertices.begin(), marks_end = option_vertices.end();
+    const auto mark = std::lower_bound(marks, marks_end, uint32_t(low));
+    option_first = size_t(mark - marks);
+    option_count = size_t(std::lower_bound(mark, marks_end, uint32_t(high)) - mark);
+    const auto kept_mark = kept_vertex < size_t(UINT32_MAX) ? std::lower_bound(marks, marks_end, uint32_t(kept_vertex)) : marks_end;
+    option_kept = kept_mark != marks_end && *kept_mark == kept_vertex ? uint32_t(kept_mark - marks) : UINT32_MAX;
+}
+
+// ViewerImpl::render_options: a small diamond for each mark, over the segments
+void MetalRenderer::Impl::draw_options(id<MTLRenderCommandEncoder> enc, PathUniforms pu)
+{
+    if (!options || !option_count) return;
+    pu.first = uint32_t(option_first);
+    pu.last = uint32_t(option_first + option_count);
+    pu.kept = option_kept;
+    [enc setRenderPipelineState:option_pso];
+    [enc setCullMode:MTLCullModeBack];
+    [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+    [enc setVertexBuffer:options offset:0 atIndex:0];
+    [enc setVertexBytes:&pu length:sizeof pu atIndex:3];
+    [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:96 indexType:MTLIndexTypeUInt16 indexBuffer:option_indices indexBufferOffset:0
+                 instanceCount:option_count];
+    [enc setCullMode:MTLCullModeNone];
 }
 
 // T84: a box around everything each run of PATH_CHUNK segments draws, with path_can_be_seen's centre lines and reach
@@ -1602,6 +1660,7 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
             } else
                 [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:24 instanceCount:segment_count];   // VG_INDICES
         }
+        draw_options(enc, pu);
     } else {
         std::vector<RenderVolume> vols;
         unsigned revision;
@@ -2504,6 +2563,7 @@ double MetalRenderer::last_wait_ms() const { return d->wait_ms; }
 bool MetalRenderer::last_more() const { return d->last_more; }
 double MetalRenderer::last_gpu_ms() const { return d->gpu_ms; }
 size_t MetalRenderer::last_segments() const { return d->segment_count; }
+size_t MetalRenderer::last_options() const { return d->option_count; }
 size_t MetalRenderer::last_fresh_segments() const { return d->path_listed ? *(const uint32_t *) d->path_fresh_count.contents : 0; }
 
 std::string MetalRenderer::path_diagnostics() const

@@ -10869,6 +10869,13 @@ static void run_all()
                 main_sync(^{ [V previewSet:@{@"layer_range": @[@0, @100000]}]; });
             }
             all(NO);
+            // the seam marks' share of a turning frame: with them (above) and without
+            d[[name stringByAppendingString:@"_marks"]] = r[@"options"] ?: @0;
+            main_sync(^{ [V previewSet:@{@"toggle_option": @4}]; [V setView:@"iso"]; [V zoomTo:@"plate"]; });
+            render(nil, kW * 2, kH * 2);
+            NSDictionary *const bare = frame_times(24);
+            d[[name stringByAppendingString:@"_turn_without_seams"]] = [NSString stringWithFormat:@"cpu %@, gpu %@ ms", bare[@"cpu_median_ms"], bare[@"gpu_median_ms"]];
+            main_sync(^{ [V previewSet:@{@"toggle_option": @4}]; });
             for (NSString *view in @[@"iso", @"top", @"front", @"left"]) {
                 main_sync(^{ [V setView:view]; [V zoomTo:@"plate"]; });
                 same([NSString stringWithFormat:@"%@ %@", name, view]);
@@ -11851,6 +11858,78 @@ static void run_all()
         return (BOOL) (fails.count == 0 && errs.count == 0);
     });
 
+    // D50: the seams and the other marks of the legend (libvgcode's options) and the wipes, drawn by Metal
+    test(@"D50 Preview marks: seams on by default, retractions, unretractions, wipes; layers, section view, roles off", [&](NSMutableDictionary *d) {
+        if (!fresh_project(@[model(@"cube20.stl")])) return NO;
+        NSMutableArray *fails = [NSMutableArray array];
+        auto check = [&](BOOL ok, NSString *what) { if (!ok) [fails addObject:what]; };
+        d[@"slice"] = slice_and_wait(0, 300)[@"state"] ?: @"?";
+        main_sync(^{ [V setPreview:YES plate:0]; });
+        render(nil, kW * 2, kH * 2);   // the first Preview frame loads the result
+        main_sync(^{ [V setView:@"rear"]; [V zoomTo:@"plate"]; [V orbitByDX:60 dy:60]; [V zoomBy:10 atX:kW / 2 y:kH / 2]; });   // the seam is at a back corner
+        auto frame = [&](NSData *__strong *px, NSString *file) { render(nil, kW * 2, kH * 2); return render(file, kW * 2, kH * 2, px); };
+        auto set = [&](NSDictionary *a) { main_sync(^{ [V previewSet:a]; }); };
+        auto marks = [](NSDictionary *r) { return [r[@"options"] integerValue]; };
+        auto visible = [&](int option) {
+            for (NSDictionary *o in call(@"preview.info", @{@"plate": @0})[@"options"]) if ([o[@"option"] intValue] == option) return [o[@"visible"] boolValue];
+            return NO;
+        };
+        const int layers = [call(@"preview.info", @{@"plate": @0})[@"layer_range"][1] intValue] + 1;
+        const int Wipes = 1, Seams = 4;
+        check(visible(Seams), @"seams on by default");
+        for (int o : {0, 1, 2, 3, 5, 6, 7, 8}) check(!visible(o), [NSString stringWithFormat:@"option %d off by default", o]);
+        NSData *with = nil, *without = nil;
+        NSDictionary *const r0 = frame(&with, @"d50-seams.jpg");
+        set(@{@"toggle_option": @(Seams)});
+        NSDictionary *const r1 = frame(&without, @"d50-no-seams.jpg");
+        const NSInteger seams = marks(r0), changed = pixels_changed(with, without);
+        d[@"layers"] = @(layers); d[@"seams"] = @(seams); d[@"seam_pixels"] = @(changed);
+        check(seams >= layers && marks(r1) == 0, @"a seam on every layer, none when off");
+        check(changed > 200 && [r0[@"segments"] isEqual:r1[@"segments"]], @"the seams are drawn");
+        // each of the others alone: its marks (the wipes are lines), and the picture without them again when it is off
+        NSMutableDictionary *const others = [NSMutableDictionary dictionary];
+        for (int o : {Wipes, 2, 3}) {
+            NSData *on = nil, *off = nil;
+            set(@{@"toggle_option": @(o)});
+            NSDictionary *const r = frame(&on, nil);
+            set(@{@"toggle_option": @(o)});
+            frame(&off, nil);
+            const NSInteger more = o == Wipes ? [r[@"segments"] integerValue] - [r1[@"segments"] integerValue] : marks(r), px = pixels_changed(on, without);
+            others[[@(o) stringValue]] = @[@(more), @(px)];
+            check(more > 0 && px > 0, [NSString stringWithFormat:@"option %d is drawn", o]);
+            check(pixels_changed(off, without) == 0, [NSString stringWithFormat:@"option %d off again", o]);
+        }
+        d[@"others"] = others;
+        set(@{@"toggle_option": @(Seams)});
+        // half of the layers: half of the seams
+        set(@{@"layer_range": @[@0, @(layers / 2)]});
+        const NSInteger half = marks(frame(nullptr, nil));
+        d[@"seams_half"] = @(half);
+        check(half > 0 && labs(2 * half - seams) <= 6, @"the layer slider takes the seams along");
+        set(@{@"layer_range": @[@0, @100000]});
+        // every line type off: the seams stay, as on the desktop
+        NSArray *const roles = call(@"preview.info", @{@"plate": @0})[@"roles"];
+        for (NSDictionary *role in roles) if ([role[@"visible"] boolValue]) set(@{@"toggle_role": role[@"role"]});
+        NSData *alone = nil, *nothing = nil;
+        NSDictionary *const r2 = frame(&alone, @"d50-seams-alone.jpg");
+        set(@{@"toggle_option": @(Seams)});
+        frame(&nothing, nil);
+        const NSInteger whole = pixels_changed(alone, nothing);
+        d[@"alone"] = @{@"segments": r2[@"segments"] ?: @0, @"marks": @(marks(r2)), @"pixels": @(whole)};
+        check([r2[@"segments"] integerValue] == 0 && marks(r2) == seams && whole > 200, @"the seams without any line");
+        // the section view hides those it cuts away
+        set(@{@"toggle_option": @(Seams)});
+        call(@"section.set", @{@"ratio": @0.5});
+        frame(&alone, nil);
+        const NSInteger cut = pixels_changed(alone, nothing);
+        call(@"section.set", @{@"ratio": @0.0});
+        d[@"section_pixels"] = @(cut);
+        check(cut < whole / 2, @"the section view cuts the seams");
+        for (NSDictionary *role in roles) if ([role[@"visible"] boolValue]) set(@{@"toggle_role": role[@"role"]});
+        main_sync(^{ [V setPreview:NO plate:0]; });
+        d[@"fails"] = fails;
+        return (BOOL) (fails.count == 0);
+    });
     // T34: the moves slider as 2.5.1 (GCodeViewer::update_moves_slider, handle_shortcut's moves steps), the tool marker
     // drawn by Metal, seq_top_layer_only applied at load (the layers below the top one grey while the slider is short of
     // the end); the marker and the current line cross-checked with the G-code text

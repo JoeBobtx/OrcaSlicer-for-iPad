@@ -60,7 +60,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 
 ## Known issues
 
-*As of December 26, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
+*As of December 27, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
 
 **Not tested enough yet**
 
@@ -70,6 +70,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 - **Orca Cloud.** Signing in works. Syncing both ways was only tested against a simulated server. The app starts with "Download only", which writes nothing to your account. If you turn that off, try it with one test preset first.
 - **Keyboard, mouse, trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad. The same goes for the other [iPad features](#ipad-features) marked ¹.
 - **External monitors and more than one window** haven't been tested yet.
+- **Some marks in Preview.** Seams, retractions and wipes show in our tests. Filament changes, color changes, pauses and custom G-code are drawn the same way, but no test print had any of them yet.
 - **The build instructions.** Every step has been used, but not yet all in a row from a fresh download. If one fails, please tell us which.
 
 **Limits you will notice**

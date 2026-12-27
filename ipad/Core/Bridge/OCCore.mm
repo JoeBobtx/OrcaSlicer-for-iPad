@@ -647,7 +647,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (NSDictionary<NSString *, id> *)frameStats
 {
     return @{@"cpu_ms": @(_renderer->last_cpu_ms()), @"gpu_ms": @(_renderer->last_gpu_ms()), @"wait_ms": @(_renderer->last_wait_ms()),
-             @"segments": @(_renderer->last_segments()), @"paths": @(_renderer->path_diagnostics().c_str()), @"more": @(_renderer->last_more()),
+             @"segments": @(_renderer->last_segments()), @"options": @(_renderer->last_options()), @"paths": @(_renderer->path_diagnostics().c_str()), @"more": @(_renderer->last_more()),
              @"fresh_segments": @(_renderer->last_fresh_segments())};
 }
 
