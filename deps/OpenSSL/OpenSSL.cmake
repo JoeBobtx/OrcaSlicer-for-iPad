@@ -43,7 +43,16 @@ if(WIN32)
     set(_make_cmd ${CMAKE_COMMAND} -E env ${_openssl_msvc_env} nmake)
     set(_install_cmd ${CMAKE_COMMAND} -E env ${_openssl_msvc_env} nmake install_sw )
 else()
-    if(APPLE)
+    if(IOS_BUILD)
+        # The darwin64-arm64-cc target (64-bit BN), retargeted to iOS through CC and the SDK, so the device and
+        # the Simulator build the same way and with our minimum iOS version. async needs ucontext (not on iOS).
+        # OPENSSLDIR is compiled into the library: a folder that cannot exist on iOS, so nothing is read from
+        # it and the build machine's path stays out of the app (the app checks certificates with iOS itself).
+        # Nothing is loaded at run time: no openssl.cnf, no provider or engine modules.
+        set(_openssl_dir /var/empty/openssl)
+        set(_conf_cmd env "CC=cc -target ${IOS_TARGET_TRIPLE}" "SDKROOT=${IOS_SDK_PATH}" ./Configure
+            no-async no-engine no-dso no-module no-autoload-config no-apps no-tests no-docs)
+    elseif(APPLE)
         set(_conf_cmd export MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET} && ./Configure -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
         # OPENSSLDIR is only where OpenSSL looks at runtime for cert.pem, certs/
         # and openssl.cnf; install_sw installs nothing there. Point it at the
@@ -71,7 +80,14 @@ else()
     set(_cross_comp_prefix_line "")
     set(_make_cmd make -j${NPROC})
     set(_install_cmd make -j${NPROC} install_sw)
-    if (CMAKE_CROSSCOMPILING)
+    if (IOS_BUILD)
+        # libraries and headers only: the openssl CLI and tests use APIs iOS prohibits
+        # (the module and engine folders are compiled in too: see OPENSSLDIR above)
+        set(_make_cmd env "SDKROOT=${IOS_SDK_PATH}" make -j${NPROC} build_libs
+            ENGINESDIR=/var/empty/openssl/engines MODULESDIR=/var/empty/openssl/modules)
+        set(_install_cmd make install_dev)
+    endif ()
+    if (CMAKE_CROSSCOMPILING AND NOT IOS_BUILD)
         set(_cross_comp_prefix_line "--cross-compile-prefix=${TOOLCHAIN_PREFIX}-")
 
         if (${CMAKE_SYSTEM_PROCESSOR} STREQUAL "aarch64" OR ${CMAKE_SYSTEM_PROCESSOR} STREQUAL "arm64")
@@ -83,10 +99,18 @@ else()
     endif ()
 endif()
 
+set(_openssl_url "https://github.com/openssl/openssl/archive/OpenSSL_1_1_1w.tar.gz")
+set(_openssl_hash SHA256=2130E8C2FB3B79D1086186F78E59E8BC8D1A6AEDF17AB3907F4CB9AE20918C41)
+if (IOS_BUILD)
+    # 1.1.1 gets no public security fixes since 2023-09; 3.5 is the long-term release (to 2030-04).
+    set(_openssl_url "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz")
+    set(_openssl_hash SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03)
+endif ()
+
 ExternalProject_Add(dep_OpenSSL
     #EXCLUDE_FROM_ALL ON
-    URL "https://github.com/openssl/openssl/archive/OpenSSL_1_1_1w.tar.gz"
-    URL_HASH SHA256=2130E8C2FB3B79D1086186F78E59E8BC8D1A6AEDF17AB3907F4CB9AE20918C41
+    URL "${_openssl_url}"
+    URL_HASH ${_openssl_hash}
     # URL "https://github.com/openssl/openssl/archive/refs/tags/openssl-3.1.2.tar.gz"
     # URL_HASH SHA256=8c776993154652d0bb393f506d850b811517c8bd8d24b1008aef57fbe55d3f31
     DOWNLOAD_DIR ${DEP_DOWNLOAD_DIR}/OpenSSL
@@ -118,12 +142,14 @@ if (CMAKE_GENERATOR MATCHES "Visual Studio")
     set_target_properties(dep_OpenSSL PROPERTIES VS_PLATFORM_TOOLSET "$(DefaultPlatformToolset)")
 endif ()
 
+if (NOT IOS_BUILD) # these files say 1.1.1; OpenSSL 3.5 installs its own
 ExternalProject_Add_Step(dep_OpenSSL install_cmake_files
     DEPENDEES install
 
     COMMAND ${CMAKE_COMMAND} -E copy_directory openssl "${DESTDIR}${CMAKE_INSTALL_LIBDIR}/cmake/openssl"
     WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
 )
+endif ()
 
 if (NOT WIN32)
     # OpenSSL's object rules do not depend on the configured flags or paths, so

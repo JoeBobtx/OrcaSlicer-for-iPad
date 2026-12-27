@@ -23,7 +23,17 @@ else ()
     set(_gmp_ccflags "-O2 -DNDEBUG -fPIC -DPIC -Wall -Wmissing-prototypes -Wpointer-arith -pedantic -fomit-frame-pointer -fno-common")
     set(_gmp_build_tgt "${CMAKE_SYSTEM_PROCESSOR}")
 
-    if (APPLE)
+    set(_gmp_ios_env "")
+    set(_gmp_ios_opts "")
+    if (IOS_BUILD)
+        # Build and host are both aarch64-apple-darwin, so name an x86_64 build machine to put
+        # configure in cross mode (it must not run iOS test programs); CC_FOR_BUILD builds the
+        # table generators natively. Generic C, no assembly. MPFR reuses these flags.
+        set(_gmp_ccflags "${_gmp_ccflags} ${IOS_AUTOTOOLS_CFLAGS}")
+        set(_gmp_build_tgt --build=x86_64-apple-darwin)
+        set(_gmp_ios_env "CC_FOR_BUILD=cc")
+        set(_gmp_ios_opts --disable-assembly)
+    elseif (APPLE)
         if (${CMAKE_SYSTEM_PROCESSOR} MATCHES "arm")
             set(_gmp_build_arch aarch64)
         else ()
@@ -69,7 +79,7 @@ else ()
         DOWNLOAD_DIR ${DEP_DOWNLOAD_DIR}/GMP
         PATCH_COMMAND git apply ${GMP_DIRECTORY_FLAG} --verbose ${CMAKE_CURRENT_LIST_DIR}/0001-GMP_GCC15.patch
         BUILD_IN_SOURCE ON
-        CONFIGURE_COMMAND  env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}" "CFLAGS=${_gmp_ccflags}" "CXXFLAGS=${_gmp_ccflags}" "LDFLAGS=${CMAKE_EXE_LINKER_FLAGS}" ./configure ${_cross_compile_arg} --enable-shared=no --enable-cxx=yes --enable-static=yes "--prefix=${DESTDIR}" ${_gmp_build_tgt}
+        CONFIGURE_COMMAND  env ${_gmp_ios_env} "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}" "CFLAGS=${_gmp_ccflags}" "CXXFLAGS=${_gmp_ccflags}" "LDFLAGS=${CMAKE_EXE_LINKER_FLAGS}" ./configure ${_cross_compile_arg} --enable-shared=no --enable-cxx=yes --enable-static=yes "--prefix=${DESTDIR}" ${_gmp_build_tgt} ${_gmp_ios_opts}
         BUILD_COMMAND     make -j
         INSTALL_COMMAND   make install
     )

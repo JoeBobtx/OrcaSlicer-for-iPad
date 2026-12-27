@@ -19,6 +19,11 @@ if (MSVC)
 else ()
 
     set(_cross_compile_arg "")
+    set(_mpfr_make_args "")
+    if (IOS_BUILD)
+        # Library and headers only: src/ (doc/ wants makeinfo, which is not installed)
+        set(_mpfr_make_args -C src)
+    endif ()
     if (CMAKE_CROSSCOMPILING)
         # TOOLCHAIN_PREFIX should be defined in the toolchain file
         set(_cross_compile_arg --host=${TOOLCHAIN_PREFIX})
@@ -32,8 +37,8 @@ else ()
         BUILD_IN_SOURCE ON
         CONFIGURE_COMMAND autoreconf -f -i && 
                           env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}" "CFLAGS=${_gmp_ccflags}" "CXXFLAGS=${_gmp_ccflags}" "LDFLAGS=${CMAKE_EXE_LINKER_FLAGS}" ./configure ${_cross_compile_arg} --prefix=${DESTDIR} --enable-shared=no --enable-static=yes --with-gmp=${DESTDIR} ${_gmp_build_tgt}
-        BUILD_COMMAND make -j
-        INSTALL_COMMAND make install
+        BUILD_COMMAND make -j ${_mpfr_make_args}
+        INSTALL_COMMAND make install ${_mpfr_make_args}
         DEPENDS dep_GMP
     )
 endif ()

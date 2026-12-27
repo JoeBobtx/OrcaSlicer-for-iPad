@@ -50,6 +50,39 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
 endif ()
 
+set(_curl_url https://github.com/curl/curl/archive/refs/tags/curl-7_75_0.zip)
+set(_curl_hash SHA256=a63ae025bb0a14f119e73250f2c923f4bf89aa93b8d4fafa4a9f5353a96a765a)
+if (IOS_BUILD)
+  # A current release (7.75.0 is from 2021-02). Its options have new names, so this list replaces the ones above.
+  # HTTP and HTTPS only. No CA paths compiled in: the app checks certificates with iOS itself (patch 0005).
+  set(_curl_url https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz)
+  set(_curl_hash SHA256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174)
+  set(_curl_platform_flags
+    -DBUILD_STATIC_LIBS:BOOL=ON
+    -DBUILD_SHARED_LIBS:BOOL=OFF
+    -DBUILD_EXAMPLES:BOOL=OFF
+    -DBUILD_LIBCURL_DOCS:BOOL=OFF
+    -DBUILD_MISC_DOCS:BOOL=OFF
+    -DENABLE_CURL_MANUAL:BOOL=OFF
+    -DENABLE_IPV6:BOOL=ON
+    -DENABLE_THREADED_RESOLVER:BOOL=ON
+    -DCURL_USE_OPENSSL:BOOL=ON
+    -DCURL_DISABLE_OPENSSL_AUTO_LOAD_CONFIG:BOOL=ON
+    -DCURL_CA_BUNDLE:STRING=none
+    -DCURL_CA_PATH:STRING=none
+    -DCURL_BROTLI:STRING=OFF
+    -DCURL_ZSTD:STRING=OFF
+    -DCURL_USE_GSSAPI:BOOL=OFF
+    -DCURL_USE_LIBSSH2:BOOL=OFF
+    -DCURL_USE_LIBPSL:BOOL=OFF
+    -DUSE_LIBIDN2:BOOL=OFF
+    -DUSE_NGHTTP2:BOOL=OFF
+  )
+  foreach (_p DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT NETRC POP3 RTSP SMTP TELNET TFTP WEBSOCKETS)
+    list(APPEND _curl_platform_flags -DCURL_DISABLE_${_p}:BOOL=ON)
+  endforeach ()
+endif ()
+
 if (BUILD_SHARED_LIBS)
   set(_curl_static OFF)
 else()
@@ -71,8 +104,8 @@ endif ()
 orcaslicer_add_cmake_project(CURL
   # GIT_REPOSITORY      https://github.com/curl/curl.git
   # GIT_TAG             curl-7_75_0
-  URL                 https://github.com/curl/curl/archive/refs/tags/curl-7_75_0.zip
-  URL_HASH            SHA256=a63ae025bb0a14f119e73250f2c923f4bf89aa93b8d4fafa4a9f5353a96a765a
+  URL                 ${_curl_url}
+  URL_HASH            ${_curl_hash}
   DEPENDS             ${ZLIB_PKG}
   # PATCH_COMMAND       ${GIT_EXECUTABLE} checkout -f -- . && git clean -df && 
   #                     ${GIT_EXECUTABLE} apply --whitespace=fix ${CMAKE_CURRENT_LIST_DIR}/curl-mods.patch

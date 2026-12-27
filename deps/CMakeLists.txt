@@ -317,6 +317,9 @@ if (MSVC)
     else ()
         message(FATAL_ERROR "Unable to detect architecture: ${CMAKE_SYSTEM_PROCESSOR}")
     endif ()
+elseif (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    message(STATUS "Building for iOS ${CMAKE_OSX_SYSROOT} ${CMAKE_OSX_ARCHITECTURES}...")
+    include("deps-ios.cmake")
 elseif (APPLE)
     message("OS X SDK Path: ${CMAKE_OSX_SYSROOT}")
     if (CMAKE_OSX_DEPLOYMENT_TARGET)
@@ -387,7 +390,9 @@ include(Boost/Boost.cmake)
 include(Cereal/Cereal.cmake)
 include(Qhull/Qhull.cmake)
 
+if (NOT IOS_BUILD)
 include(GLFW/GLFW.cmake)
+endif ()
 set(SLVS_PKG "")
 if (SLIC3R_CAD)
     include(SLVS/SLVS.cmake)
@@ -396,9 +401,11 @@ endif ()
 
 include(TBB/TBB.cmake)
 
+if (NOT IOS_BUILD)
 include(Blosc/Blosc.cmake)
 include(OpenEXR/OpenEXR.cmake)
 include(OpenVDB/OpenVDB.cmake)
+endif ()
 
 include(GMP/GMP.cmake)
 include(MPFR/MPFR.cmake)
@@ -420,17 +427,23 @@ if(NOT OPENSSL_FOUND)
     set(OPENSSL_PKG dep_OpenSSL)
 endif()
 
+if (NOT IOS_BUILD)
 include(FFMPEG/FFMPEG.cmake)
+endif ()
 include(Assimp/Assimp.cmake)
 
+set(DATACHANNEL_PKG "")
+if (NOT IOS_BUILD)
 include(DataChannel/DataChannel.cmake)
 set(DATACHANNEL_PKG dep_DataChannel)
+endif ()
 
 # we don't want to load a "wrong" openssl when loading curl
 # so, just don't even bother
 # ...i think this is how it works? change if wrong
 set(CURL_PKG "")
-if (NOT OPENSSL_FOUND OR NOT CURL_FOUND)
+# iOS: CURL 8.24.0 against the deps' own OpenSSL, for upstream's print host clients (Utils/Http)
+if (IOS_BUILD OR NOT OPENSSL_FOUND OR NOT CURL_FOUND)
     include(CURL/CURL.cmake)
     set(CURL_PKG dep_CURL)
 endif ()
@@ -443,10 +456,12 @@ endif()
 
 # flatpak builds wxwidgets separately, so it is not included in the deps target
 set(WXWIDGETS_PKG "")
+if (NOT IOS_BUILD)
 include(wxWidgets/wxWidgets.cmake)
 if (NOT FLATPAK)
     set(WXWIDGETS_PKG "dep_wxWidgets")
 endif()
+endif ()
 
 execute_process(
     COMMAND ${GIT_EXECUTABLE} rev-parse --is-inside-work-tree
@@ -464,8 +479,10 @@ endif ()
 
 include(OCCT/OCCT.cmake)
 include(OpenCV/OpenCV.cmake)
+if (NOT IOS_BUILD)
 include(python3/python3.cmake)
 include(wxInspector/wxInspector.cmake)
+endif ()
 
 set(_dep_list
     dep_Boost
@@ -502,6 +519,13 @@ else()
     # Not working, static build has different Eigen
     #list(APPEND _dep_list "dep_libigl")
 endif()
+
+if (IOS_BUILD)
+    # Engine-side libraries only (see deps-ios.cmake).
+    set(_dep_list dep_Boost dep_TBB ${OPENSSL_PKG} dep_Cereal dep_Draco dep_NLopt dep_OpenCV dep_Eigen
+        dep_CGAL dep_OCCT ${PNG_PKG} ${ZLIB_PKG} ${EXPAT_PKG} ${JPEG_PKG} dep_libnoise
+        dep_Assimp dep_Qhull ${CURL_PKG})
+endif ()
 
 add_custom_target(deps ALL DEPENDS ${_dep_list})
 
