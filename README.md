@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **This is a modified version of OrcaSlicer: an unofficial port to the iPad.** It starts at the official release v2.5.4 and has been changed since November 2026; the commits after that release show each change and its date. The iPad app is in [`ipad/`](ipad), and its description is in [`.github/README.md`](.github/README.md). The OrcaSlicer team doesn't make or support it.
+>
+> Below is the original README of OrcaSlicer, unchanged. Its downloads, badges and links are those of the official desktop program at [OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer).
+
 <div align="center">
 
 <picture>
