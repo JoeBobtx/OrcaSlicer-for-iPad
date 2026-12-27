@@ -709,6 +709,9 @@ add_custom_command(OUTPUT "${_cloud_inc}"
                   "sync_tick(); boost::this_thread::sleep_for(boost::chrono::milliseconds(500));"
             --sub "preset_bundle->load_user_presets(*app_config, user_presets, ForwardCompatibilitySubstitutionRule::Enable);"
                   "hold_back_cloud(user_presets); preset_bundle->load_user_presets(*app_config, user_presets, ForwardCompatibilitySubstitutionRule::Enable);"
+            --sub "m_restart_sync_pending = true;" "m_restart_sync_pending = true; g_restart_dropped = false;"
+            --sub "if (!m_restart_sync_pending)" "g_restart_dropped = false; if (!m_restart_sync_pending)"
+            --sub "start_sync_user_preset(true);" "if (!g_restart_dropped) start_sync_user_preset(true);"
             on_http_error enable_user_preset_folder check_privacy_update reload_settings remove_user_presets
             maybe_migrate_user_presets_on_login check_preset_parent_available add_pending_vendor_preset load_pending_vendors
             sync_preset update_single_bundle sync_bundle check_bundle_updates unsubscribe_bundle start_sync_user_preset

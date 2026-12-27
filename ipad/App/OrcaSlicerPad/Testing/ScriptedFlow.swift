@@ -833,6 +833,24 @@ enum ScriptedFlow {
                   "newer cloud copy under Download only: asked \(asked) \(titles); after Keep: wall loops \(mine) → \(now), asked again \(again), cloud writes \(before) → \(after)")
         }
 
+        // Preferences ▸ Online ▸ Auto sync user presets stops and starts the running sync at once, Download only kept.
+        if app.engine.isMock {
+            check("cloud-autosync", true, "mock engine: the preferences are the core's")
+        } else {
+            func now() async -> [String: Any] { (try? await app.engine.call(Cmd.cloudState)) ?? [:] }
+            func running() async -> Bool { JSON.bool((try? await app.engine.call(Cmd.cloudSyncStatus)) ?? [:], "running") }
+            let only = cloud.downloadOnly, was = cloud.syncOn
+            await CorePrefsModel.shared.set(app, ["kind": "checkbox", "key": "sync_user_preset", "value": false])
+            let s0 = await now(), r0 = await running()
+            let off = !cloud.syncOn && !r0 && !cloud.syncing && !JSON.bool(s0, "sync") && CorePrefsModel.shared.row("sync_user_preset")?.on == false
+            await CorePrefsModel.shared.set(app, ["kind": "checkbox", "key": "sync_user_preset", "value": true])
+            let s1 = await now(), r1 = await running()
+            let on = cloud.syncOn && r1 && JSON.bool(s1, "sync") && CorePrefsModel.shared.row("sync_user_preset")?.on == true
+            let done = await wait(15) { !cloud.syncing }
+            check("cloud-autosync", was && off && on && done && cloud.downloadOnly == only && JSON.bool(s1, "pull_only") == only,
+                  "sync on \(was); the row off: stopped \(off); on: running \(on), pass ended \(done), Download only \(only) -> \(JSON.bool(s1, "pull_only"))")
+        }
+
         // An expired login (core: `cloud` with the signed-out state): the account UI and the sync
         // state clear. The mock drives it; r4-core's tests cover the 401 and expiry paths.
         if app.engine.isMock {

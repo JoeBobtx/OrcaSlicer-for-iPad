@@ -287,26 +287,10 @@ extension ScriptedFlow {
             // 3: Preferences ▸ Clear my choice on... ▸ Unsaved projects: asked again; Yes saves through save_project
             var ok3 = false
             if ok2, await dirtyCube() {
-                vc.perform(.preferences)
-                // The rows sit at the end of the sheet's lazy list: scrolled down until they are made
-                func scrolls(_ v: UIView) -> [UIScrollView] { ((v as? UIScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
-                var shown = false
-                for _ in 0..<12 where !shown {
-                    try? await Task.sleep(for: .milliseconds(400))
-                    if let sv = vc.presentedViewController.map({ scrolls($0.view) })?.max(by: { $0.contentSize.height < $1.contentSize.height }) {
-                        sv.setContentOffset(CGPoint(x: 0, y: max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)), animated: false)
-                        sv.layoutIfNeeded()
-                    }
-                    shown = frame("pref-clear-projects") != nil && frame("pref-clear-presets") != nil
-                }
-                _ = FlowTargets.shared.scrollIntoView("pref-clear-projects")
-                try? await Task.sleep(for: .milliseconds(400))
-                // A slow Simulator draws the list's last rows late (held 1337f5a: prefs.set went out, rows unseen):
-                // wait for both after the scroll, and tap again if the first tap found no row.
-                if !shown { shown = await wait(6) { frame("pref-clear-projects") != nil && frame("pref-clear-presets") != nil } }
+                let clearProjects = "prefs-row-item_save_choise", clearPresets = "prefs-row-item_save_presets"
+                let shown = await openPrefsPage(vc, "Control", rows: [clearPresets, clearProjects])
                 await screen("t40-prefs-clear")
-                var tapped = FlowTargets.shared.activate("pref-clear-projects")
-                if !tapped { _ = await wait(3) { frame("pref-clear-projects") != nil }; tapped = FlowTargets.shared.activate("pref-clear-projects") }
+                let tapped = FlowTargets.shared.activate(clearProjects)
                 try? await Task.sleep(for: .milliseconds(600))
                 if vc.presentedViewController != nil { vc.dismiss(animated: false) }
                 _ = await wait(3) { vc.presentedViewController == nil }

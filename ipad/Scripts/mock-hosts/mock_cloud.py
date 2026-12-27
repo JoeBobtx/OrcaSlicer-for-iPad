@@ -18,7 +18,7 @@ One server on 127.0.0.1:<port> plays all three hosts (api, auth, cloud), as upst
   Login   GET  /orcaslicer-login                  a page with the real page's host bridge (LOGIN_PAGE)
   Tests   GET  /__mock/state, POST /__mock/seed {clone, name} | {touch: id} | {bundle: {...}, from: id} | {auth_fail: bool}
           | {login_down: bool} (the login page answers 503) | {bad_body: bool} (every API call answers 500 with bytes that
-          are not UTF-8; "bad_sent" counts them), POST /__mock/reset
+          are not UTF-8; "bad_sent" counts them) | {slow: seconds} (every API call answers late), POST /__mock/reset
 Access tokens live 60 s, so the agent refreshes (and rotates its refresh token) during a test.
 
 Tripwire: the tests point https_proxy / http_proxy at this port with NO_PROXY=127.0.0.1,localhost. A proxied request
@@ -152,6 +152,7 @@ class H(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         p, m = u.path, self.command
+        if p.startswith("/api/") and S.get("slow"): time.sleep(S["slow"])   # outside the lock: the test control still answers
         with LOCK:
             # ---- test control
             if p == "/__mock/state":
@@ -181,6 +182,7 @@ class H(BaseHTTPRequestHandler):
                     S["tombstones"][b["remove"]] = tick(); return self.send(200, {})
                 if "login_down" in b: S["login_down"] = bool(b["login_down"]); return self.send(200, {})
                 if "bad_body" in b: S["bad_body"] = bool(b["bad_body"]); return self.send(200, {})
+                if "slow" in b: S["slow"] = float(b["slow"]); return self.send(200, {})
                 if "auth_fail" in b:   # an expired login: every API call 401, every refresh rejected
                     S["auth_fail"] = bool(b["auth_fail"]); return self.send(200, {})
                 if "bundle" in b:  # a shared bundle with one preset made from a profile, and a subscription to it

@@ -397,7 +397,7 @@ extension ScriptedFlow {
 
         if want("t32-pref") {
             var notes: [String] = []
-            let key = PreferencesView.viewTypeKey
+            let key = "preview_default_view_type"
             func item() async -> [String: Any]? {
                 JSON.array(await app.run("prefs.get"), "tabs").flatMap { JSON.array($0, "items") }.first { JSON.string($0, "key") == key }
             }
@@ -409,21 +409,18 @@ extension ScriptedFlow {
             notes.append("combo: \(options.count) options (\(options.prefix(4).joined(separator: ", "))…), value '\(original)'")
             // The Preferences sheet shows it; a finger on its picker, then on "Last used", sends the value
             if original != "auto" { _ = await app.run("prefs.set", ["kind": "combobox", "key": key, "value": "auto"]) }
-            vc.perform(.preferences)
-            _ = await wait(5) { vc.presentedViewController != nil }
-            try? await Task.sleep(for: .milliseconds(600))
-            var shown = false   // the row lies below the sheet's visible part
-            if let w = vc.view.window { shown = await FlowTargets.shared.reveal("pref-default-view-type", in: w) }
+            let pid = "prefs-row-\(key)"
+            func sent() -> String? { CorePrefsModel.lastSet["key"] as? String == key ? CorePrefsModel.lastSet["value"] as? String : nil }
+            let shown = await openPrefsPage(vc, "Graphics", rows: [pid])
             try? await Task.sleep(for: .milliseconds(600))
             await screen("t32-prefs")
             var set = false, how = "no row"
-            FlowTargets.shared.scrollIntoView("pref-default-view-type")
+            FlowTargets.shared.scrollIntoView(pid)
             try? await Task.sleep(for: .milliseconds(300))
-            let pid = "pref-default-view-type"
             if let w = vc.view.window, let f = FlowTargets.shared.frame(pid, in: w) {
                 let c = CGPoint(x: f.midX, y: f.midY)
                 if FlowTargets.shared.isUncovered(pid, at: c, in: w) {
-                    how = await menuPick(open: w.convert(c, to: vc.view), "Last used") { PreferencesView.lastSentViewType == "last" }
+                    how = await menuPick(open: w.convert(c, to: vc.view), "Last used") { sent() == "last" }
                 } else {
                     how = "row off the window"
                 }
@@ -432,15 +429,12 @@ extension ScriptedFlow {
                     // Under the emulated landscape the sheet draws sideways and its lower rows lie off the window: the
                     // picker's own action then (the next choice, as a Mac popup's arrow key: Automatic → Last used)
                     if vc.presentedViewController == nil {
-                        vc.perform(.preferences)
-                        _ = await wait(5) { vc.presentedViewController != nil }
-                        try? await Task.sleep(for: .milliseconds(600))
-                        _ = await FlowTargets.shared.reveal(pid, in: w)
+                        _ = await openPrefsPage(vc, "Graphics", rows: [pid])
                     }
                     if FlowTargets.shared.activate(pid) { how += ", then action" }
                 }
                 for _ in 0..<20 where !set {
-                    set = await item().map { JSON.string($0, "value") } == "last" && PreferencesView.lastSentViewType == "last"
+                    set = await item().map { JSON.string($0, "value") } == "last" && sent() == "last"
                     if !set { try? await Task.sleep(for: .milliseconds(200)) }
                 }
             }

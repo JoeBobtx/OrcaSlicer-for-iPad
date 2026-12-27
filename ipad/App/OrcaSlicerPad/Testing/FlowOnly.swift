@@ -47,7 +47,7 @@ extension ScriptedFlow {
                                                "legend-cost"], run: round6App2Steps),
         FlowGroup(name: "project", steps: ["project", "thumbnail-malformed", "thumbnail"], run: projectSteps),
         FlowGroup(name: "cloud", steps: ["cloud-login", "cloud-login-failed", "cloud-pull-only", "cloud-download-only", "cloud-uploads-list", "cloud-pull",
-                                         "mirror-pull", "cloud-pull-lists", "cloud-pull-select", "cloud-conflict", "cloud-bundles", "cloud-keep",
+                                         "mirror-pull", "cloud-pull-lists", "cloud-pull-select", "cloud-conflict", "cloud-bundles", "cloud-keep", "cloud-autosync",
                                          "cloud-expired", "cloud-logout", "cloud-logout-lists"], run: cloudSteps),
         FlowGroup(name: "bed-exclude", steps: ["bed-exclude"], run: bedExcludeSteps),
         // Groups that only FLOW_ONLY runs (not in the full flow).

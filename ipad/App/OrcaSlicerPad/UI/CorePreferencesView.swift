@@ -45,10 +45,21 @@ import SwiftUI
 
     func set(_ app: AppModel, _ args: [String: Any]) async {
         Self.lastSet = args
+        let key = args["key"] as? String ?? ""
+        // Online ▸ Stealth mode: prefs.set would only store it; cloud.set_stealth stores the same key, stops the sync and
+        // tells the account views, as the desktop's row does (on_stealth_mode_enter).
+        if key == "stealth_mode", let on = args["value"] as? Bool {
+            await app.cloud.setStealth(on)
+            return await load(app)
+        }
+        // Online ▸ Auto sync user presets: signed in, the sync starts or stops at once, as the desktop's; signed out it is only stored.
+        if key == "sync_user_preset", let on = args["value"] as? Bool, app.cloud.loggedIn, !app.cloud.stealth {
+            await app.cloud.answerSync(on)
+            return await load(app)
+        }
         if let r = await app.run("prefs.set", args) { parse(r) }
         // the app's own side effects of a few rows (the core applies the rest itself)
-        let key = args["key"] as? String ?? ""
-        if key == PreferencesView.groupKey || key == PreferencesView.unsupportedKey { app.scheduleCombos() }
+        if key == "group_filament_presets" || key == "show_unsupported_presets" { app.scheduleCombos() }   // both regroup the sidebar's combos
         if key == "enable_cad_feature" { await app.design.start() }   // T72: the tab comes and goes at once
         if key == "remember_print_action" { await app.refreshPrintActions() }
         if key.hasPrefix("opengl_") { await app.refreshViewOptions(); app.redraw.send() }   // T29 Graphics: cap, overlay, FXAA
@@ -116,6 +127,7 @@ struct CorePreferencesPage: View {
     @EnvironmentObject var actions: WindowActions
     @ObservedObject var model = CorePrefsModel.shared
     let tab: Int
+    static let explained: Set<String> = ["stealth_mode", "preview_default_view_type"]
 
     var body: some View {
         let t = model.tabs.first { $0.id == tab }
@@ -123,7 +135,11 @@ struct CorePreferencesPage: View {
             ForEach(t?.sections ?? []) { s in
                 SwiftUI.Section {
                     ForEach(s.rows) { r in row(r).tip(r.tip) }
-                } header: { if !s.title.isEmpty { Text(s.title) } }
+                } header: { if !s.title.isEmpty { Text(s.title) } } footer: {
+                    // The other rows' explanations need a pointer (`tip`); these two are always to be read, by touch too.
+                    let told = s.rows.filter { Self.explained.contains($0.key) && !$0.tip.isEmpty }
+                    if !told.isEmpty { Text(told.map { "\($0.label): \($0.tip)" }.joined(separator: "\n\n")) }
+                }
             }
         }
         .navigationTitle(t?.title ?? "")

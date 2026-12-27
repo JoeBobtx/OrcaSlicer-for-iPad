@@ -6,6 +6,7 @@
 > This is an **unofficial** port by JoeBob and Claude. It is not made, checked or supported by the OrcaSlicer team or by OrcaSlicer Pte Ltd. Please report problems with the iPad app [here](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues), not to them. The original program is at [OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer).
 
 <p align="center"><a href="https://buymeacoffee.com/joebob"><img src="../ipad/Docs/images/tip-button.svg" width="220" alt="Buy me a coffee"></a></p>
+<p align="center"><sub>Tips go to JoeBob for the iPad port, not to the OrcaSlicer team.</sub></p>
 
 ![A sliced 3DBenchy in the Preview tab on an iPad](../ipad/Docs/images/preview.jpg)
 
@@ -107,7 +108,7 @@ This port is a spare-time project, written with a lot of help from AI (Anthropic
 
 <p align="center"><a href="https://buymeacoffee.com/joebob"><img src="../ipad/Docs/images/tip-button.svg" width="300" alt="Buy me a coffee"></a></p>
 
-Tips are for the iPad port only. The slicer itself is the work of the OrcaSlicer team, who [take sponsors too](https://github.com/OrcaSlicer/OrcaSlicer#readme).
+Tips go to JoeBob, for the iPad port only, and not to the OrcaSlicer team. The slicer itself is that team's work, and they [take sponsors too](https://github.com/OrcaSlicer/OrcaSlicer#readme).
 
 ## Credits and license
 

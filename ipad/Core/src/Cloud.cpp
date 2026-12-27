@@ -309,6 +309,7 @@ struct ConflictInfo
 std::map<int, ConflictInfo> g_conflicts;
 std::string                 g_conflict_name;
 std::atomic<unsigned>       g_sync_run{0};
+std::atomic<bool>           g_restart_dropped{false};   // the sync was turned off while a restart waits for the old thread: it must not start
 std::atomic<bool>           g_merged{false};   // this run's pull is merged: cloud deletes wait for it (hold_back_cloud drops some)
 // iOS: presets whose conflict was answered Pull (take the cloud copy) or Delete, for the next pull only
 std::set<std::string>       g_take_cloud, g_delete_local;
@@ -530,6 +531,7 @@ struct SyncStatus
     std::set<std::string> skipped_push;   // presets a pull-only pass left unpushed
     size_t                skipped_delete{0};
     bool                  bundles_dirty{false};
+    bool                  stopped{false};   // turned off: the thread, on its way out, reports no more phases
     std::string           bundles_sent;   // the bundle list last sent as cloud_bundles
 };
 static SyncStatus        g_sync;
@@ -585,6 +587,7 @@ void reset_sync_status()
     {
         std::lock_guard<std::mutex> l(g_sync.mutex);
         g_sync.phase = "idle";
+        g_sync.stopped = true;
         g_sync.last_pull = g_sync.last_push = 0;
         g_sync.pulled = g_sync.pushed = g_sync.deleted = 0;
         g_sync.skipped_push.clear();
@@ -594,6 +597,18 @@ void reset_sync_status()
     conflict_actions().clear();
     g_take_cloud.clear();
     g_delete_local.clear();
+}
+
+// the sync was turned off, maybe in the middle of a pass: the thread ends after its request, with no tick to say idle
+static void sync_turned_off()
+{
+    app().stop_sync_user_preset();
+    {
+        std::lock_guard<std::mutex> l(g_sync.mutex);
+        g_sync.phase   = "idle";
+        g_sync.stopped = true;
+    }
+    emit_sync(true);
 }
 
 void CloudApp::after_logout()
@@ -608,6 +623,8 @@ void CloudApp::sync_phase(const char *phase)
     if (std::string(phase) == "pulling") ++g_sync_run;
     {
         std::lock_guard<std::mutex> l(g_sync.mutex);
+        if (std::string(phase) == "pulling") g_sync.stopped = false;   // each run's first phase; sync_pulled always ends it
+        else if (g_sync.stopped) return;
         if (g_sync.phase == phase) return;
         g_sync.phase = phase;
         if (std::string(phase) == "bundles") g_sync.bundles_dirty = true;
@@ -1159,8 +1176,9 @@ static json cloud_set_sync(const json &a)
     cfg.set_bool("sync_user_preset", enabled);
     cfg.save();
     cloud::g_sync_enabled = enabled;
+    cloud::g_restart_dropped = !enabled;
     if (!enabled)
-        app().stop_sync_user_preset();
+        cloud::sync_turned_off();
     else if (!app().m_restart_sync_pending)   // a restart under way starts it
         app().start_sync_user_preset(true);
     Host::event("cloud", cloud_state());
@@ -1186,7 +1204,7 @@ static json cloud_set_stealth(const json &a)
     cfg.set_bool("stealth_mode", enabled);
     cfg.save();
     if (enabled) {
-        app().stop_sync_user_preset();
+        cloud::sync_turned_off();
         g_login.reset();
         if (g_http_server.is_started()) g_http_server.stop();
     } else if (g_agent && g_agent->is_user_login() && cfg.get("sync_user_preset") == "true")

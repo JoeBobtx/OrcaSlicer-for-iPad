@@ -107,7 +107,7 @@ struct HomeAccountCard: View {
     }
 
     private var statusText: String {
-        if cloud.stealth { return "Stealth mode is on: no cloud features (Preferences)." }
+        if cloud.stealth { return "Stealth mode is on: no cloud features (Preferences ▸ Online)." }
         guard cloud.loggedIn else { return "Log in to sync your presets with OrcaSlicer on your computer." }
         if cloud.syncing { return cloud.phase == "pulling" ? "Downloading presets…" : cloud.phase == "pushing" ? "Uploading presets…" : "Syncing…" }
         if !cloud.syncOn { return cloud.downloadOnly ? "Automatic sync is off. Sync Presets downloads your presets now." : "Automatic sync is off." }

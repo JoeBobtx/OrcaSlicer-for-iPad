@@ -3372,6 +3372,47 @@ static void run_all()
             return BOOL(seen && !after && [st[@"logged_in"] boolValue]);
         });
 
+        // Preferences > Auto sync turned off while the sync is busy: it must stop, and say so
+        test(@"cloud auto sync off in the middle of a pass", [&](NSMutableDictionary *d) {
+            if (!cloudIn) return NO;
+            NSError *e = nil;
+            auto status = [&] { return call(@"cloud.sync_status", @{}); };
+            auto off = [&] { call(@"cloud.set_sync", @{@"enabled": @NO, @"pull_only": @YES}, &e); };
+            auto stopped = [&] {   // for 8 s, longer than the replies under way: no sync runs and no pass shows
+                for (int i = 0; i < 16; ++i) {
+                    NSDictionary *s = status();
+                    if ([s[@"running"] boolValue] || ![s[@"phase"] isEqual:@"idle"]) return s;
+                    [NSThread sleepForTimeInterval:0.5];
+                }
+                return (NSDictionary *) nil;
+            };
+            off();
+            mock(@"POST", @"/__mock/seed", @{@"slow": @2});
+            // 1. off while it waits for the subscribed bundles, the last step of a pass
+            call(@"cloud.set_sync", @{@"enabled": @YES, @"pull_only": @YES}, &e);
+            const BOOL inBundles = until(60, [&] { return BOOL([status()[@"phase"] isEqual:@"bundles"]); });
+            off();
+            NSDictionary *late1 = stopped();
+            // 2. off while a restart (Sync Presets) waits for the old thread's request; ignored during the first pull
+            call(@"cloud.set_sync", @{@"enabled": @YES, @"pull_only": @YES}, &e);
+            const BOOL inBundles2 = until(60, [&] { return BOOL([status()[@"phase"] isEqual:@"bundles"]); });
+            call(@"cloud.sync_pull", @{}, &e);
+            const BOOL waiting = ![status()[@"running"] boolValue];
+            off();
+            NSDictionary *late2 = stopped();
+            // 3. Sync Presets still works with auto sync off, and turning it on again starts it
+            mock(@"POST", @"/__mock/seed", @{@"slow": @0});
+            call(@"cloud.sync_pull", @{}, &e);
+            const BOOL manual = [status()[@"running"] boolValue];
+            off();
+            call(@"cloud.set_sync", @{@"enabled": @YES, @"pull_only": @YES}, &e);
+            const BOOL again = [status()[@"running"] boolValue];
+            d[@"in_bundles"] = @(inBundles); d[@"in_bundles_2"] = @(inBundles2); d[@"restart_waiting"] = @(waiting); d[@"manual"] = @(manual); d[@"again"] = @(again);
+            d[@"late_bundles"] = late1 ? late1[@"phase"] : @"none"; d[@"late_restart"] = late2 ? late2[@"running"] : @"none";
+            if (e) d[@"error"] = err_desc(e);
+            return BOOL(inBundles && !late1 && inBundles2 && waiting && !late2 && manual && again && !e);
+        });
+
         test(@"cloud logout (token removed, no request left the Mac)", [&](NSMutableDictionary *d) {
             NSError *e = nil;
             call(@"cloud.set_sync", @{@"enabled": @NO}, &e);

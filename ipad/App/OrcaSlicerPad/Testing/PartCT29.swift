@@ -98,6 +98,7 @@ extension ScriptedFlow {
     /// restored after.
     static func t29Combo(_ vc: MainViewController) async {
         let app = vc.app, step = "t29-combo"
+        let groupKey = "group_filament_presets", unsupportedKey = "show_unsupported_presets"
         guard want(step) else { return }
         guard !app.engine.isMock else { return check(step, true, "mock engine: the combos list presets.list") }
         func frame(_ id: String) -> CGRect? { vc.view.window.flatMap { FlowTargets.shared.frame(id, in: $0) } }
@@ -110,8 +111,8 @@ extension ScriptedFlow {
         var notes: [String] = []
         if vc.presentedViewController != nil { vc.dismiss(animated: false); _ = await wait(3) { vc.presentedViewController == nil } }
         vc.win.tab = .prepare
-        let unsup0 = isOn(await pref(PreferencesView.unsupportedKey)), group0 = (await pref(PreferencesView.groupKey) as? String) ?? "1"
-        if unsup0 { _ = try? await app.engine.call("prefs.set", ["kind": "checkbox", "key": PreferencesView.unsupportedKey, "value": false]); app.scheduleCombos() }
+        let unsup0 = isOn(await pref(unsupportedKey)), group0 = (await pref(groupKey) as? String) ?? "1"
+        if unsup0 { _ = try? await app.engine.call("prefs.set", ["kind": "checkbox", "key": unsupportedKey, "value": false]); app.scheduleCombos() }
         let drawn = await wait(10) { app.presetCombos["filament:0"] != nil && app.presetCombos["printer"] != nil && app.presetCombos["print"] != nil }
         let fil = app.presetCombos["filament:0"]
         let system = fil?.groups.first { $0.key == "System presets" }
@@ -120,19 +121,9 @@ extension ScriptedFlow {
         notes.append("drawn \(drawn), filament groups \(fil?.groups.map(\.key) ?? []), vendor menus \(vendorMenus.prefix(4)), printer row '\(printerSel)'")
         let shapeOK = drawn && !vendorMenus.isEmpty && printerSel != "-" && !(fil?.groups.contains { $0.key == "Unsupported presets" } ?? true)
 
-        // Preferences: both rows, near the sheet's end.
-        vc.perform(.preferences)
-        func scrolls(_ v: UIView) -> [UIScrollView] { ((v as? UIScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
-        let ids = ["pref-\(PreferencesView.groupKey)", "pref-\(PreferencesView.unsupportedKey)"]
-        var shown = false
-        for _ in 0..<12 where !shown {
-            try? await Task.sleep(for: .milliseconds(400))
-            if let sv = vc.presentedViewController.map({ scrolls($0.view) })?.max(by: { $0.contentSize.height < $1.contentSize.height }) {
-                sv.setContentOffset(CGPoint(x: 0, y: max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)), animated: false)
-                sv.layoutIfNeeded()
-            }
-            shown = ids.allSatisfy { frame($0) != nil }
-        }
+        // Preferences: "Show unsupported presets" on the Developer page, "Group user filament presets" on the General page.
+        let ids = ["prefs-row-\(groupKey)", "prefs-row-\(unsupportedKey)"]
+        let shownUnsup = await openPrefsPage(vc, "Developer", rows: [ids[1]])
         await screen(step)
         _ = FlowTargets.shared.activate(ids[1])
         let unsupOn = await wait(8) {
@@ -141,16 +132,17 @@ extension ScriptedFlow {
         let nUnsup = app.presetCombos["filament:0"]?.groups.first { $0.key == "Unsupported presets" }?.rows.count ?? 0
         _ = FlowTargets.shared.activate(ids[1])
         let unsupOff = await wait(8) { !(app.presetCombos["filament:0"]?.groups.contains { $0.key == "Unsupported presets" } ?? true) }
+        let shownGroup = await openPrefsPage(vc, "General", rows: [ids[0]])
         _ = FlowTargets.shared.activate(ids[0])
         let next = String(((Int(group0) ?? 1) + 1) % 4)
         var stepped = false
         for _ in 0..<12 where !stepped {
             try? await Task.sleep(for: .milliseconds(300))
-            stepped = (await pref(PreferencesView.groupKey) as? String) == next
+            stepped = (await pref(groupKey) as? String) == next
         }
-        notes.append("rows \(shown), unsupported on \(unsupOn) (\(nUnsup) disabled rows) off \(unsupOff), grouping \(group0)->\(next) \(stepped)")
+        notes.append("rows \(shownUnsup) \(shownGroup), unsupported on \(unsupOn) (\(nUnsup) disabled rows) off \(unsupOff), grouping \(group0)->\(next) \(stepped)")
         if vc.presentedViewController != nil { vc.dismiss(animated: false); _ = await wait(3) { vc.presentedViewController == nil } }
-        _ = try? await app.engine.call("prefs.set", ["kind": "combobox", "key": PreferencesView.groupKey, "value": group0])
+        _ = try? await app.engine.call("prefs.set", ["kind": "combobox", "key": groupKey, "value": group0])
         app.scheduleCombos()
 
         // A System row from a vendor sub-menu, picked as its button does.
@@ -169,8 +161,8 @@ extension ScriptedFlow {
             if !before.isEmpty { await app.switchPreset(type: "filament", name: before, slot: 0) }
         }
         notes.append("picked '\(picked)' selected \(selectedOK), back to '\(app.filaments.first?.name ?? "-")'")
-        if unsup0 { _ = try? await app.engine.call("prefs.set", ["kind": "checkbox", "key": PreferencesView.unsupportedKey, "value": true]); app.scheduleCombos() }
-        check(step, shapeOK && shown && unsupOn && unsupOff && stepped && selectedOK, notes.joined(separator: "; "))
+        if unsup0 { _ = try? await app.engine.call("prefs.set", ["kind": "checkbox", "key": unsupportedKey, "value": true]); app.scheduleCombos() }
+        check(step, shapeOK && shownUnsup && shownGroup && unsupOn && unsupOff && stepped && selectedOK, notes.joined(separator: "; "))
     }
 
     /// t29-shape: with "Show options when adding a primitive" on, the plate menu's Add Shape ▸ Cube asks 2.5.1's
@@ -250,29 +242,19 @@ extension ScriptedFlow {
         var notes: [String] = []
         if vc.presentedViewController != nil { vc.dismiss(animated: false); _ = await wait(3) { vc.presentedViewController == nil } }
         let p0 = await prefs()
-        let keys = PreferencesView.coreBoxKeys
+        let keys = ["use_free_camera", "recent_models", "enable_primitive_size_dialog"]
         let labels = keys.map { JSON.string((p0[$0] as? [String: Any]) ?? [:], "label") }
         let cam0 = on(p0, "use_free_camera"), rec0 = on(p0, "recent_models")
         notes.append("core labels \(labels)")
 
-        // The rows: drawn near the sheet's end, scrolled down until made.
-        vc.perform(.preferences)
-        func scrolls(_ v: UIView) -> [UIScrollView] { ((v as? UIScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
-        var shown = false
-        for _ in 0..<12 where !shown {
-            try? await Task.sleep(for: .milliseconds(400))
-            if let sv = vc.presentedViewController.map({ scrolls($0.view) })?.max(by: { $0.contentSize.height < $1.contentSize.height }) {
-                sv.setContentOffset(CGPoint(x: 0, y: max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)), animated: false)
-                sv.layoutIfNeeded()
-            }
-            shown = keys.allSatisfy { frame("pref-\($0)") != nil }
-        }
-        if !shown { shown = await wait(6) { keys.allSatisfy { frame("pref-\($0)") != nil } } }
+        // The rows on their pages: two on Control, one on General.
+        let general = await openPrefsPage(vc, "General", rows: ["prefs-row-recent_models"])
+        let shown = await openPrefsPage(vc, "Control", rows: ["prefs-row-enable_primitive_size_dialog", "prefs-row-use_free_camera"]) && general
         await screen("t29-prefs")
-        let tapped = FlowTargets.shared.activate("pref-use_free_camera")
+        let tapped = FlowTargets.shared.activate("prefs-row-use_free_camera")
         try? await Task.sleep(for: .milliseconds(800))
         let flipped = on(await prefs(), "use_free_camera") == !cam0
-        _ = FlowTargets.shared.activate("pref-use_free_camera")
+        _ = FlowTargets.shared.activate("prefs-row-use_free_camera")
         try? await Task.sleep(for: .milliseconds(600))
         let back = on(await prefs(), "use_free_camera") == cam0
         notes.append("rows \(shown), free camera tapped \(tapped) flipped \(flipped) back \(back)")
