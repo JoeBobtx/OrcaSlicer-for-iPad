@@ -9,6 +9,18 @@
 
 ![A sliced 3DBenchy in the Preview tab on an iPad](../ipad/Docs/images/preview.jpg)
 
+## Contents
+
+- [What it does](#what-it-does)
+- [iPad features](#ipad-features)
+- [What doesn't work yet](#what-doesnt-work-yet)
+- [Known issues](#known-issues)
+- [Install it](#install-it)
+- [Privacy](#privacy)
+- [Help out](#help-out)
+- [Support the project](#support-the-project)
+- [Credits and license](#credits-and-license)
+
 ## What it does
 
 - **The same engine.** It slices with OrcaSlicer 2.5.4's own code. In our comparison with the desktop program, 21 test models came out equal in layers, filament and seams.
