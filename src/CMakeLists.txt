@@ -13,6 +13,11 @@ find_package(libnoise REQUIRED)
 
 add_subdirectory(libslic3r)
 
+if (ORCA_IOS)
+    # Engine only: no GUI and no CLI app (OrcaSlicer.cpp includes wx headers).
+    return()
+endif ()
+
 if (SLIC3R_GUI)
     add_subdirectory(glad)
     # imgui, imguizmo, and hidapi are now included from deps_src

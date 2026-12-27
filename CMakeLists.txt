@@ -108,6 +108,18 @@ else()
     set(SLIC3R_STATIC_INITIAL 1)
 endif()
 
+# iOS / iPadOS (OrcaSlicer for iPad): engine only (libslic3r), built with CMake's iOS support
+# against the prefix from deps/deps-ios.cmake. No GUI, CAD tab, CURL, OpenGL or Python.
+if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(ORCA_IOS ON)
+    set(SLIC3R_GUI OFF CACHE BOOL "" FORCE)
+    set(SLIC3R_CAD OFF CACHE BOOL "" FORCE)
+    set(SLIC3R_ENC_CHECK OFF CACHE BOOL "" FORCE)  # encoding-check would be an iOS binary run on the Mac
+    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE BOTH)
+endif ()
+
 option(SLIC3R_STATIC            "Compile OrcaSlicer with static libraries (Boost, TBB)" ${SLIC3R_STATIC_INITIAL})
 option(SLIC3R_GUI               "Compile OrcaSlicer with GUI components (OpenGL, wxWidgets)" 1)
 option(SLIC3R_CAD               "Compile OrcaSlicer with the parametric Design/CAD tab (needs OCCT ModelingAlgorithms)" 1)
@@ -163,7 +175,8 @@ if(FLATPAK AND NOT ORCA_BUNDLED_UV_EXECUTABLE AND EXISTS "${ORCA_UV_FLATPAK_BINA
     set(ORCA_BUNDLED_UV_EXECUTABLE "${ORCA_UV_FLATPAK_BINARY}")
 endif()
 
-if(NOT ORCA_BUNDLED_UV_EXECUTABLE)
+# iOS: no Python plugins, so no bundled uv (and no download of the macOS uv binary at configure time)
+if(NOT ORCA_BUNDLED_UV_EXECUTABLE AND NOT ORCA_IOS)
     if(NOT EXISTS "${ORCA_UV_BINARY}")
         # Select uv by TARGET arch. On macOS universal builds each leg sets a single
         # CMAKE_OSX_ARCHITECTURES (and the x86_64 leg cross-builds on an arm64 runner),
@@ -826,7 +839,9 @@ find_package(TBB REQUIRED)
 # add_definitions(-DTBB_USE_CAPTURED_EXCEPTION=0)
 
 find_package(OpenSSL REQUIRED)
-find_package(CURL REQUIRED)
+if (NOT ORCA_IOS)
+    find_package(CURL REQUIRED)
+endif ()
 
 if (SLIC3R_GUI)
     # LibDataChannel's installed export references its bundled dependencies,
@@ -861,7 +876,9 @@ endif()
 
 
 add_library(libcurl INTERFACE)
-target_link_libraries(libcurl INTERFACE CURL::libcurl)
+if (NOT ORCA_IOS)
+    target_link_libraries(libcurl INTERFACE CURL::libcurl)
+endif ()
 
 find_package(ZLIB REQUIRED)
 target_link_libraries(libcurl INTERFACE ZLIB::ZLIB)
@@ -904,6 +921,7 @@ find_package(EXPAT 2.10.0 REQUIRED)
 
 find_package(PNG REQUIRED)
 
+if (NOT ORCA_IOS)
 set(OpenGL_GL_PREFERENCE "LEGACY")
 find_package(OpenGL REQUIRED)
 
@@ -912,6 +930,7 @@ if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL "4.0")
 endif()
 
 find_package(glfw3 REQUIRED)
+endif ()
 
 # Find the Cereal serialization library
 find_package(cereal REQUIRED)
@@ -965,6 +984,7 @@ endforeach()
 find_package(NLopt 1.4 REQUIRED)
 
 # Use bundled Python from deps instead of system Python
+if (NOT ORCA_IOS) # no embedded Python on iOS yet
 set(_bundled_python_version "3.12.13")
 set(_bundled_python_abi "312")
 string(REGEX REPLACE "^([0-9]+\\.[0-9]+)\\..*$" "\\1" _bundled_python_version_short "${_bundled_python_version}")
@@ -1043,6 +1063,7 @@ add_library(pybind11_embed INTERFACE)
 target_link_libraries(pybind11_embed INTERFACE pybind11_headers Python3::Python)
 target_compile_definitions(pybind11_embed INTERFACE PYBIND11_SIMPLE_GIL_MANAGEMENT)
 add_library(pybind11::embed ALIAS pybind11_embed)
+endif ()
 
 
 if(SLIC3R_STATIC)
@@ -1054,6 +1075,8 @@ find_package(OpenVDB 5.0 COMPONENTS openvdb)
 if(OpenVDB_FOUND)
     slic3r_remap_configs(IlmBase::Half RelWithDebInfo Release)
     slic3r_remap_configs(Blosc::blosc RelWithDebInfo Release)
+elseif (ORCA_IOS)
+    message(STATUS "OpenVDB skipped on iOS (round 1): libslic3r builds without OpenVDBUtils")
 else ()
     message(FATAL_ERROR "OpenVDB could not be found with the bundled find module. "
                    "You can try to specify the find module location of your "
