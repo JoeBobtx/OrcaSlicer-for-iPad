@@ -37,6 +37,12 @@
 
 namespace fs = boost::filesystem;
 
+#ifdef ORCA_IOS
+// iOS: every handle verifies the server against the system trust store (SecTrust), or against a print host's own CA file;
+// libcurl's built-in CA path (/etc/ssl/cert.pem) doesn't exist on iOS. Core/ios/TlsTrust_apple.mm.
+namespace orca { void ios_tls_setup(void *curl, const char *user_ca_file); }
+#endif
+
 namespace Slic3r {
 
 // Private
@@ -214,8 +220,12 @@ Http::priv::priv(const std::string &url)
 #ifdef __WINDOWS__
 	::curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_MAX_TLSv1_2);
 #endif
+#ifdef ORCA_IOS
+	::orca::ios_tls_setup(curl, nullptr);   // iOS: verified, never off
+#else
 	::curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
 	::curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+#endif
 
 	// https://everything.curl.dev/http/post/expect100.html
 	// remove the Expect: header, it will add a second delay to each request,
@@ -646,7 +656,11 @@ Http& Http::auth_basic(const std::string &user, const std::string &password)
 Http& Http::ca_file(const std::string &name)
 {
 	if (p && priv::ca_file_supported(p->curl)) {
+#ifdef ORCA_IOS
+		::orca::ios_tls_setup(p->curl, name.c_str());   // iOS: the print host's own CA file (printhost_cafile)
+#else
 		::curl_easy_setopt(p->curl, CURLOPT_CAINFO, name.c_str());
+#endif
 	}
 
 	return *this;
@@ -654,11 +668,15 @@ Http& Http::ca_file(const std::string &name)
 
 Http& Http::tls_verify(bool enable)
 {
+#ifdef ORCA_IOS
+	(void) enable;   // iOS: verification is always on (ios_tls_setup); nothing turns it off
+#else
 	if (p) {
 		::curl_easy_setopt(p->curl, CURLOPT_SSL_VERIFYPEER, enable ? 1L : 0L);
 		::curl_easy_setopt(p->curl, CURLOPT_SSL_VERIFYHOST, enable ? 2L : 0L);
 		::curl_easy_setopt(p->curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
 	}
+#endif
 	return *this;
 }
 
