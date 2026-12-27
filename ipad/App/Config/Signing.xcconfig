@@ -1,0 +1,8 @@
+// OrcaSlicer for iPad signing: the ONE place for the bundle id and the team.
+// Simulator builds need no team. Device builds use the free personal team.
+// Apple gives a bundle id to one team only: use an id of your own.
+PRODUCT_BUNDLE_IDENTIFIER = com.example.orcaslicer-ipad
+DEVELOPMENT_TEAM =
+// Your team id (Xcode, Settings, Accounts); a free personal team works. The Simulator needs none.
+DEVELOPMENT_TEAM[sdk=iphoneos*] =
+CODE_SIGN_STYLE = Automatic

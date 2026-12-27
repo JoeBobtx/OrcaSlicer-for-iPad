@@ -1,0 +1,12 @@
+.DS_Store
+# build output
+/build/
+/DepsBuild/
+/DepsBuild-*/
+DerivedData/
+# downloaded sources; Vendor/OrcaSlicer is a link to this repository's top folder
+/Vendor/*
+!/Vendor/OrcaSlicer
+# Xcode's per-user files
+*.xcuserstate
+xcuserdata/

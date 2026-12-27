@@ -1,0 +1,52 @@
+// OrcaSlicer for iPad: the iPad app shell (round 2, r2-app).
+#include "Signing.xcconfig"
+// Written by Scripts/app-gen-core-xcconfig.sh from DepsBuild/OrcaCore.xcframework (absent until r2-core ships it).
+#include? "../../build/app/OrcaCoreLink.xcconfig"
+// Round 5b build stamp (Preferences ▸ This build): defaults, then the values Scripts/app-stamp.sh writes.
+ORCA_BUILD_DATE =
+ORCA_APP_COMMIT =
+ORCA_CORE_PACKAGE =
+#include? "../../build/app/BuildStamp.xcconfig"
+
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+SUPPORTS_MACCATALYST = NO
+SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO
+TARGETED_DEVICE_FAMILY = 2
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+ARCHS = arm64
+PRODUCT_NAME = OrcaSlicerPad
+MARKETING_VERSION = 0.2
+CURRENT_PROJECT_VERSION = 1
+SWIFT_VERSION = 5.0
+SWIFT_OBJC_BRIDGING_HEADER = OrcaSlicerPad/Bridge/OrcaSlicerPad-Bridging-Header.h
+HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Core/Bridge/include"
+CLANG_ENABLE_MODULES = YES
+CLANG_ENABLE_OBJC_ARC = YES
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+DEAD_CODE_STRIPPING = YES
+ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = NO
+CODE_SIGN_ENTITLEMENTS = Config/OrcaSlicerPad.entitlements
+
+// The real core: build with ORCA_CORE=1 once DepsBuild/OrcaCore.xcframework exists.
+// 0 = MockEngine/MockViewport (Swift, real Metal test pattern); 1 = OCCore from the xcframework.
+ORCA_CORE = 0
+OC_SWIFT_CONDITION_0 =
+OC_SWIFT_CONDITION_1 = ORCA_CORE
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(OC_SWIFT_CONDITION_$(ORCA_CORE))
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited) ORCA_CORE=$(ORCA_CORE)
+OTHER_LDFLAGS = $(inherited) $(OC_LINK_FLAGS_$(ORCA_CORE))
+
+// The desktop app's own icon, made by Scripts/app-make-icon.sh (T80)
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Config/Info.plist
+INFOPLIST_KEY_CFBundleDisplayName = OrcaSlicer
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+INFOPLIST_KEY_UIFileSharingEnabled = YES
+INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES
+// Python.framework for plugins (T78), put there by Scripts/install-python.sh
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks
