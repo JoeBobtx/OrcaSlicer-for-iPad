@@ -15,7 +15,7 @@
 - **The same settings and profiles.** All of OrcaSlicer's printer, filament and process profiles are included, with the same settings pages, rules and wording. Projects (`.3mf`) open on both sides.
 - **The same tools.** Move, rotate, scale, cut, paint supports and seams, colour painting, text, SVG, measuring, assembly, variable layer height, sketch-based design, calibrations and more.
 - **Made for touch.** Fingers, Apple Pencil, trackpad, mouse and keyboard all work, in landscape and portrait.
-- **Drawn with Metal.** A preview with 8.8 million vertices runs at about 100 frames per second on an M5 iPad Pro.
+- **Drawn with Metal.** A preview with 8.8 million vertices runs at about 100 frames per second on an M4 iPad Pro.
 - **Python plugins**, with the limits below.
 - **Orca Cloud** sign-in and preset sync, if you want it.
 
@@ -29,6 +29,31 @@ Some things can't work unless Apple or Bambu Lab changes something:
 
 - **Bambu Lab cloud features.** There is no Bambu login, cloud printing, AMS sync or remote control. Bambu's network plug-in is closed source and does not exist for the iPad. Profiles for Bambu printers are included, and you can export the G-code.
 - **Post-processing scripts, and plugins that install packages or start other programs.** iPadOS doesn't allow an app to do that.
+
+## Known issues
+
+*As of December 26, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
+
+**Not tested enough yet**
+
+- **Real prints.** The app hasn't been through a full test with real prints. Look at the preview before you print, and stay with the printer for the first layers.
+- **Other iPads.** The only real iPad it has run on is an 11-inch iPad Pro with an M4 chip. An iPad with less memory may not manage big models.
+- **Reading the loaded filaments from the printer** was only tested with simulated printers.
+- **Orca Cloud.** Signing in works. Syncing both ways was only tested against a simulated server. The app starts with "Download only", which writes nothing to your account. If you turn that off, try it with one test preset first.
+- **Keyboard, mouse, trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad.
+- **The build instructions.** Every step has been used, but not yet all in a row from a fresh download. If one fails, please tell us which.
+
+**Limits you will notice**
+
+- **Slicing and uploading pause when you leave the app or the iPad locks.** Keep the app on the screen during a long slice.
+- **"Browse" for a printer on your network will probably find nothing.** iPadOS allows that search only with a permission from Apple that free accounts can't get. Type the printer's address instead.
+- **The app is in English only.** The desktop program's translations are not included yet.
+- **With a free Apple account, the app stops opening after 7 days.** Install it again from the Mac; your files and settings stay.
+
+**Your private details**
+
+- **Printer passwords and API keys** are stored with your printer presets, as on the desktop, and not in the Keychain. They can be in the iPad's backups and in presets you export.
+- **Don't pass on the app you built.** It contains folder names from your Mac, often with your user name in them. Share the link to this page instead.
 
 ## Install it
 
