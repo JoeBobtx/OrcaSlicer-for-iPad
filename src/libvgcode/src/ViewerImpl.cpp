@@ -1302,6 +1302,13 @@ void ViewerImpl::update_enabled_entities()
     if (m_vertices.empty())
         return;
 
+#ifdef ORCA_VGCODE_DATA_ONLY
+    // iOS: the Metal renderer draws from the vertices and never from these GL buffers; filling them walks the whole print
+    // at each step of the layer slider.
+    m_settings.update_enabled_entities = false;
+    return;
+#endif
+
     std::vector<uint32_t> enabled_segments;
     std::vector<uint32_t> enabled_options;
     Interval range = m_view_range.get_visible();
