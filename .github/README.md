@@ -3,7 +3,7 @@
 **OrcaSlicer, running natively on the iPad.** Import a model, arrange the plate, change any setting, slice on the iPad itself, check the toolpaths and send the G-code to your printer. No computer and no slicing server involved.
 
 > [!IMPORTANT]
-> This is an **unofficial** port by one person. It is not made, checked or supported by the OrcaSlicer team or by OrcaSlicer Pte Ltd. Please report problems with the iPad app [here](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues), not to them. The original program is at [OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer).
+> This is an **unofficial** port by JoeBob and Claude. It is not made, checked or supported by the OrcaSlicer team or by OrcaSlicer Pte Ltd. Please report problems with the iPad app [here](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues), not to them. The original program is at [OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer).
 
 <p align="center"><a href="https://buymeacoffee.com/joebob"><img src="../ipad/Docs/images/tip-button.svg" width="220" alt="Buy me a coffee"></a></p>
 
