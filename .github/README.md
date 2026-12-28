@@ -42,7 +42,7 @@
 - **Files.** Open models and projects from the Files app, or drop them on the window.¹ Your projects can be kept in a folder you choose, such as one in iCloud Drive.
 - **Speed.** The 3D view draws at up to 120 frames per second, and iPadOS can run the app in Game Mode.
 - **More than one window.²** File > New Window opens another window on the same project, so one can show Prepare and the other Preview.
-- **External monitor.²** On an iPad that can extend its desktop to a monitor, you can move a window there and it adapts to that screen. There is no special second-screen view yet, such as a Preview that opens on the monitor by itself.
+- **External monitor.** On an iPad that can extend its desktop to a monitor, you can move the app's window there and it adapts to that screen. This works on a real monitor. There is no special second-screen view yet, such as a Preview that opens on the monitor by itself.
 
 ¹ Passed our tests in the iPad Simulator, but nobody has confirmed it on a real iPad yet.<br>
 ² Built in, but not tested yet.
@@ -69,7 +69,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 - **Reading the loaded filaments from the printer** was only tested with simulated printers.
 - **Orca Cloud.** Signing in works. Syncing both ways was only tested against a simulated server. The app starts with "Download only", which writes nothing to your account. If you turn that off, try it with one test preset first.
 - **Keyboard, mouse, trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad. The same goes for the other [iPad features](#ipad-features) marked ¹.
-- **External monitors and more than one window** haven't been tested yet.
+- **More than one window** isn't confirmed to work yet.
 - **Some marks in Preview.** Seams, retractions and wipes show in our tests. Filament changes, color changes, pauses and custom G-code are drawn the same way, but no test print had any of them yet.
 - **The build instructions.** Every step has been used, but not yet all in a row from a fresh download. If one fails, please tell us which.
 
