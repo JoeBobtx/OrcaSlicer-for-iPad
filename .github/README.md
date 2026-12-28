@@ -45,7 +45,7 @@
 - **External monitor.** On an iPad that can extend its desktop to a monitor, you can move the app's window there and it adapts to that screen. This works on a real monitor. There is no special second-screen view yet, such as a Preview that opens on the monitor by itself.
 
 ¹ Passed our tests in the iPad Simulator, but nobody has confirmed it on a real iPad yet.<br>
-² Built in, but not tested yet.
+² Built in, but it has a bug for now: see [Known issues](#known-issues).
 
 ## What doesn't work yet
 
@@ -60,7 +60,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 
 ## Known issues
 
-*As of December 27, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
+*As of December 28, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
 
 **Not tested enough yet**
 
@@ -69,12 +69,12 @@ Some things can't work unless Apple or Bambu Lab changes something:
 - **Reading the loaded filaments from the printer** was only tested with simulated printers.
 - **Orca Cloud.** Signing in works. Syncing both ways was only tested against a simulated server. The app starts with "Download only", which writes nothing to your account. If you turn that off, try it with one test preset first.
 - **Keyboard, mouse, trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad. The same goes for the other [iPad features](#ipad-features) marked ¹.
-- **More than one window** isn't confirmed to work yet.
 - **Some marks in Preview.** Seams, retractions and wipes show in our tests. Filament changes, color changes, pauses and custom G-code are drawn the same way, but no test print had any of them yet.
 - **The build instructions.** Every step has been used, but not yet all in a row from a fresh download. If one fails, please tell us which.
 
 **Limits you will notice**
 
+- **Two windows can show the same view.** With two windows open (File > New Window), both can end up showing the same view, such as Preview in both. A fix is in the works.
 - **Slicing and uploading pause when you leave the app or the iPad locks.** Keep the app on the screen during a long slice.
 - **"Browse" for a printer on your network will probably find nothing.** iPadOS allows that search only with a permission from Apple that free accounts can't get. Type the printer's address instead.
 - **The app is in English only.** The desktop program's translations are not included yet.
