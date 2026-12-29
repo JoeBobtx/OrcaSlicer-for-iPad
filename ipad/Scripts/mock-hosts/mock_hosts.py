@@ -4,7 +4,7 @@
     mock_hosts.py <out-dir> [--base-port 7125]
 
 Serves, on 127.0.0.1 (the iPad Simulator reaches the Mac's localhost):
-  Moonraker  base+0  GET /server/info, /server/files/roots, /printer/objects/query; POST /server/files/upload, /printer/print/start
+  Moonraker  base+0  GET /server/info, /server/files/roots (config, logs, gcodes), /printer/objects/query; POST /server/files/upload, /printer/print/start
   OctoPrint  base+1  GET /api/version, /api/job; POST /api/files/local
   PrusaLink  base+2  GET /api/version, /api/v1/storage; PUT /api/v1/files/<storage>/<name>; POST /api/files/local; OPTIONS
   Duet (RRF) base+3  GET /rr_connect, /rr_disconnect, /rr_gcode, /rr_model; POST /rr_upload; GET /machine/status -> 404
@@ -122,7 +122,9 @@ class Moonraker(Mock):
     host = "moonraker"
     def get(self, p, q):
         if p == "/server/info": return self.reply(200, {"result": {"klippy_state": "ready", "moonraker_version": "mock"}})
-        if p == "/server/files/roots": return self.reply(200, {"result": [{"name": "gcodes", "permissions": "rw"}]})
+        if p == "/server/files/roots":   # a real printer's order: config is writable and comes before gcodes
+            return self.reply(200, {"result": [{"name": n, "path": "/home/mock/printer_data/" + n, "permissions": w}
+                                               for n, w in (("config", "rw"), ("logs", "r"), ("gcodes", "rw"))]})
         if p == "/printer/objects/query":
             st = STATE.get(self.host, "idle")
             return self.reply(200, {"result": {"status": {"print_stats": {"state": "printing" if st == "printing" else "standby"},
@@ -132,8 +134,10 @@ class Moonraker(Mock):
         if p == "/server/files/upload":
             f, files = multipart(self, b)
             name, data = files.get("file", ("upload.gcode", b""))
-            name = save(self.host, "/".join(x for x in (f.get("path", "").strip("/"), name) if x), data, f.get("print") == "true")
-            return self.reply(201, {"item": {"path": name, "root": "gcodes"}, "action": "create_file", "print_started": f.get("print") == "true"})
+            root = f.get("root", "gcodes"); start = f.get("print") == "true" and root == "gcodes"   # only gcodes prints
+            name = save(self.host, "/".join(x for x in (f.get("path", "").strip("/"), name) if x), data, start)
+            UPLOADS[self.host][-1]["root"] = root
+            return self.reply(201, {"item": {"path": name, "root": root}, "action": "create_file", "print_started": start})
         if p == "/printer/print/start":
             STATE[self.host] = "printing"; return self.reply(200, {"result": "ok"})
         super().post(p, q, b)

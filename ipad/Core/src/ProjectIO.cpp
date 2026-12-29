@@ -32,6 +32,8 @@ namespace orca {
 void add_to_recent_projects(const std::string &filename);   // Home.cpp
 void record_recent_project(const std::string &filename);    // Home.cpp
 
+void keep_saved_project(const std::string &saved);   // Backup.cpp
+
 namespace {
 
 // Plater.cpp publish(): unsaved SVG shapes get their path inside the archive
@@ -238,7 +240,9 @@ json save_project(const json &a)
     if (a.contains("recent")) record_recent_project(a["recent"].get<std::string>());   // the app's document, not its working copy
     else add_to_recent_projects(path);
     if (a.contains("name")) p.project_name = fs::path(a["name"].get<std::string>()).stem().string();
+    p.project_document = a.value("recent", path);
     p.dirty = false;
+    keep_saved_project(path);
     json st = p.state();
     Host::event("project", st);
     return st;
@@ -397,12 +401,17 @@ bool save_project_through_app()
     export_3mf(tmp.string(), strategy, -1);
     json ans = Host::ask({{"kind", "save_project"}, {"path", tmp.string()}});
     boost::system::error_code ec;
-    fs::remove(tmp, ec);
-    if (!ans.value("saved", false)) return false;
+    if (!ans.value("saved", false)) {
+        fs::remove(tmp, ec);
+        return false;
+    }
     Slic3r::remove_backup(p.model(), false);
     if (ans.contains("recent")) record_recent_project(ans["recent"].get<std::string>());
     if (ans.contains("name")) p.project_name = fs::path(ans["name"].get<std::string>()).stem().string();
+    p.project_document = ans.value("recent", std::string());
     p.dirty = false;
+    keep_saved_project(tmp.string());
+    fs::remove(tmp, ec);
     Host::event("project", p.state());
     return true;
 }

@@ -1,10 +1,14 @@
+import GameController
 import UIKit
 
-/// FLOW_ONLY=t7 (feature list T7): mouse, trackpad and Pencil input on the canvas. UIKit can't synthesise pointer
-/// events, so each step calls the InputRouter entry point its recognizer calls (hover(at:), …) with canvas points and
-/// measures what the core did: picks, or the Simulator's screenshot (ScriptedFlow.shot).
+/// FLOW_ONLY=t7 (feature list T7): mouse, trackpad and Pencil input on the canvas. Most steps call the InputRouter
+/// entry point their recognizer calls (hover(at:), …) with canvas points and measure what the core did: picks, or the
+/// Simulator's screenshot (ScriptedFlow.shot). The t7-button steps press a pointer's right and middle buttons
+/// (SyntheticTouch.buttons), so UIKit's own context menu and the canvas's recognisers compete as with a real mouse.
 extension ScriptedFlow {
-    static let t7Steps = ["t7-hover", "t7-wheel", "t7-alt-click", "t7-cmd-click", "t7-right-drag", "t7-rect", "t7-prefs"]
+    static let t7Steps = ["t7-hover", "t7-wheel", "t7-alt-click", "t7-cmd-click", "t7-right-drag", "t7-rect", "t7-prefs",
+                          "t7-button-drag", "t7-button-click", "t7-button-none", "t7-button-preview", "t7-button-finger", "t7-button-design",
+                          "t7-button-keep"]
 
     static func partCT7(_ vc: MainViewController) async {
         let app = vc.app, e = app.engine
@@ -279,5 +283,261 @@ extension ScriptedFlow {
                   "⇧ drag → \(k1), outline \(drawn) px; around Benchy → [Benchy] \(one); around other → [other] \(replaced); "
                   + "⌘ around Benchy → both \(both); empty → none \(cleared)")
         }
+
+        // Real button presses, through the recognisers (D57: in Prepare a right drag opened the menu and
+        // did not pan). A pointer switches the layout to Mac density: do that first, and undo it at the end.
+        guard t7Steps.contains(where: { $0.hasPrefix("t7-button") && want($0) }) else { return }
+        DensityModel.shared.pointerUsed()
+        defer { NotificationCenter.default.post(name: .GCMouseDidDisconnect, object: nil) }
+        let mouse = SyntheticTouch(canvas)
+        var menuSeen = false, menuHeld = false, onCanvas = false, firstKind = ""
+        // The button leaves the canvas with its menu; UIKit can keep the object itself alive for a while.
+        func menuUp() -> Bool { router.menuButton?.superview != nil || !menuLabels(vc).isEmpty }
+        /// A drag by `d` with `buttons` held; `menuSeen`: a menu was up at any time from the press to a second after it,
+        /// `menuHeld`: before the release; `onCanvas`: the press reached the canvas, not a view over it;
+        /// `firstKind`: what the drag began as (a `pending` one turns into something else after 0.5 s).
+        func drag(_ buttons: UIEvent.ButtonMask, from a: CGPoint, by d: CGPoint) async {
+            menuSeen = false; menuHeld = false; firstKind = ""
+            router.forgetDrag()
+            mouse.buttons = buttons
+            mouse.down(0, at: a); onCanvas = mouse.hitView(0) === canvas; try? await Task.sleep(for: .milliseconds(60))
+            for i in 1...12 {
+                mouse.move([0: CGPoint(x: a.x + d.x * CGFloat(i) / 12, y: a.y + d.y * CGFloat(i) / 12)])
+                try? await Task.sleep(for: .milliseconds(25))
+                if firstKind.isEmpty { firstKind = router.lastDragKind }
+                menuSeen = menuSeen || menuUp()
+            }
+            menuHeld = menuSeen
+            mouse.up(0)
+            for _ in 0..<10 { try? await Task.sleep(for: .milliseconds(100)); menuSeen = menuSeen || menuUp() }
+            await settle(300)
+        }
+        func closeMenu() async {
+            router.menuButton?.contextMenuInteraction?.dismissMenu()
+            for i in canvas.interactions { (i as? UIContextMenuInteraction)?.dismissMenu() }
+            _ = await wait(3) { !menuUp() }
+            await settle(300)
+        }
+        /// How far Benchy went on screen, nil when it is not found or was zoomed. The pan starts about 10 pt into the drag.
+        func moved(_ a: CGRect?, _ b: CGRect?) -> CGPoint? {
+            guard let a, let b, abs(b.width - a.width) <= 14 else { return nil }
+            return CGPoint(x: b.midX - a.midX, y: b.midY - a.midY)
+        }
+        func followed(_ m: CGPoint?, _ d: CGPoint) -> Bool {
+            guard let m else { return false }
+            // The pan starts some points into the drag, on a slow Simulator later; the pick finds Benchy on a 10 pt grid.
+            return abs(m.x - d.x) <= 14 + 0.2 * abs(d.x) && abs(m.y - d.y) <= 14 + 0.2 * abs(d.y)
+        }
+        func text(_ m: CGPoint?) -> String { m.map { String(format: "%.0f,%.0f", $0.x, $0.y) } ?? "not found" }
+        func start() async -> CGRect? {
+            await closeMenu(); vc.win.tab = .prepare; app.deselectAll(); vc.perform(.viewDefault); await settle(900)
+            return box(benchy)
+        }
+        let D = CGPoint(x: 120, y: 80)
+        /// The view did not move: within the pick grid.
+        func still(_ m: CGPoint?) -> Bool { m.map { abs($0.x) <= 10 && abs($0.y) <= 10 } ?? false }
+
+        if want("t7-button-drag") {
+            // Right on the object, right on the bed beside it, middle on the object: each pans, opens nothing, selects nothing.
+            var ok = true, notes: [String] = []
+            for (name, buttons, onObject) in [("right on Benchy", UIEvent.ButtonMask.secondary, true), ("right on the bed", .secondary, false),
+                                              ("middle on Benchy", .button(3), true)] {
+                guard let b0 = await start() else { ok = false; notes.append("\(name): Benchy not found by pick"); continue }
+                let from = onObject ? CGPoint(x: b0.midX, y: b0.midY) : CGPoint(x: b0.midX, y: b0.maxY + 60)
+                await drag(buttons, from: from, by: D)
+                let menu = menuSeen, picked = app.selection
+                if menu { await screen("t7-button-drag") }
+                await closeMenu()
+                let m = moved(b0, box(benchy))
+                ok = ok && onCanvas && !menu && picked.isEmpty && followed(m, D)
+                notes.append("\(name): on the canvas \(onCanvas), moved \(text(m)) for 120,80, menu \(menu), selected \(picked)")
+            }
+            check("t7-button-drag", ok, notes.joined(separator: "; ") + mouse.problem)
+        }
+
+        if want("t7-button-click") {
+            // The menu comes as the button goes up, after a quick click and after a long hold, and selects the object.
+            var ok = true, notes: [String] = []
+            for hold in [80, 1300] {
+                guard let b0 = await start() else { ok = false; notes.append("Benchy not found by pick"); continue }
+                let p = CGPoint(x: b0.midX, y: b0.midY)
+                mouse.buttons = .secondary
+                mouse.down(0, at: p); try? await Task.sleep(for: .milliseconds(hold))
+                let early = menuUp()
+                mouse.move([0: CGPoint(x: p.x + 2, y: p.y + 1)]); try? await Task.sleep(for: .milliseconds(20))
+                mouse.up(0)
+                let up = await wait(4) { menuLabels(vc).count > 3 }
+                let picked = app.selection == [benchy], labels = menuLabels(vc).count
+                await settle(500); await screen("t7-button-click-\(hold)")
+                await closeMenu()
+                let gone = !menuUp(), stood = still(moved(b0, box(benchy)))
+                ok = ok && !early && up && picked && gone && stood
+                notes.append("held \(hold) ms: menu before the release \(early), after \(up) (\(labels) labels), Benchy selected \(picked), closed \(gone), view still \(stood)")
+            }
+            check("t7-button-click", ok, notes.joined(separator: "; ") + mouse.problem)
+        }
+
+        if want("t7-button-none") {
+            // right_mouse_drag_action 0: the drag leaves the camera alone, so its release still opens the menu (the
+            // desktop's ignore_right_up is set by a camera move only), for the object under the press, wherever it ends.
+            _ = try? await app.engine.call("prefs.set", ["kind": "combobox", "key": "right_mouse_drag_action", "value": "0"])
+            await app.refreshViewOptions()
+            let b0 = await start()
+            if let b0 { await drag(.secondary, from: CGPoint(x: b0.midX, y: b0.midY), by: D) }
+            let held = menuHeld, menu = await wait(4) { menuLabels(vc).count > 3 }, picked = app.selection == [benchy]
+            // The menu is under the pointer, not where the press was.
+            let shown = router.menuButton?.center, at = b0.map { CGPoint(x: $0.midX + D.x, y: $0.midY + D.y) }
+            let there = shown.flatMap { s in at.map { hypot(s.x - $0.x, s.y - $0.y) < 3 } } ?? false
+            await closeMenu()
+            let m = moved(b0, box(benchy))
+            _ = try? await app.engine.call("prefs.set", ["kind": "combobox", "key": "right_mouse_drag_action", "value": "1"])
+            await app.refreshViewOptions()
+            check("t7-button-none", onCanvas && !held && menu && there && picked && still(m) && router.mouse.right == 1,
+                  "moved \(text(m)), menu before the release \(held), after \(menu), at the pointer \(there), Benchy selected \(picked), restored \(router.mouse.right == 1)")
+        }
+
+        if want("t7-button-keep") {
+            // The same setting with Benchy selected: a right drag on empty space opens nothing, one on a plate's bed opens that
+            // plate's menu, and both keep the selection; a plain right click on the bed clears it. Then a left drag after
+            // Benchy's menu moves the view at once.
+            _ = try? await app.engine.call("prefs.set", ["kind": "combobox", "key": "right_mouse_drag_action", "value": "0"])
+            await app.refreshViewOptions()
+            let b0 = await start(), by = CGPoint(x: 60, y: 0), bd = canvas.bounds
+            var empty: CGPoint?, bed: CGPoint?
+            for y in stride(from: bd.minY + 60, to: bd.maxY - 20, by: 20) { for x in stride(from: bd.minX + 40, to: bd.maxX - 100, by: 20) where empty == nil || bed == nil {
+                let p = CGPoint(x: x, y: y), k = vp.pickAt(x: x, y: y)
+                guard !["object", "gizmo", "busy"].contains(JSON.string(k, "kind")), k["plate_icon"] == nil,
+                      b0?.insetBy(dx: -70, dy: -70).contains(p) == false,
+                      canvas.window?.hitTest(canvas.convert(p, to: nil), with: nil) === canvas else { continue }
+                if k["bed_plate"] == nil { empty = empty ?? p } else { bed = bed ?? p }
+            } }
+            var ok = false, note = "Benchy, empty space or the bed not found by pick: \(text(empty)), \(text(bed))"
+            if let b0, let empty, let bed {
+                let benchyAt = CGPoint(x: b0.midX, y: b0.midY)
+                router.click(at: benchyAt, flags: [])
+                let chosen = await wait(3) { app.selection == [benchy] }
+                await drag(.secondary, from: empty, by: by)
+                let quiet = onCanvas && !menuSeen, kept = app.selection == [benchy]
+                await closeMenu()
+                // The same while the core answers "busy" at first: the menu is empty and the selection stays.
+                let busy0 = router.busyMenuRetries
+                router.fakeBusyPicks = 6
+                await drag(.secondary, from: empty, by: by)
+                await settle(500)
+                let busyKept = router.fakeBusyPicks == 0 && router.busyMenuRetries > busy0 && menuLabels(vc).count <= 1 && app.selection == [benchy]
+                router.fakeBusyPicks = 0
+                await closeMenu()
+                await drag(.secondary, from: bed, by: by)
+                let plate = await app.menuItems(plate: JSON.int(vp.pickAt(x: bed.x, y: bed.y), "bed_plate", -1)).map { JSON.string($0, "label") }.first { !$0.isEmpty } ?? "?"
+                let bedMenu = await wait(4) { menuLabels(vc).contains(plate) }, onBed = onCanvas && !menuHeld, bedKept = app.selection == [benchy]
+                await screen("t7-button-keep"); await closeMenu()
+                mouse.down(0, at: bed); try? await Task.sleep(for: .milliseconds(80)); mouse.up(0)
+                let clicked = await wait(4) { menuLabels(vc).contains(plate) }, cleared = app.selection.isEmpty
+                await closeMenu()
+                mouse.down(0, at: benchyAt); try? await Task.sleep(for: .milliseconds(80)); mouse.up(0)
+                let own = await wait(4) { menuLabels(vc).count > 3 } && app.selection == [benchy]
+                await closeMenu()
+                await drag(.primary, from: bed, by: by)
+                let left = firstKind
+                // A long press's menu on Benchy left behind: the next press is not that one's drag either.
+                mouse.buttons = []
+                mouse.down(0, at: benchyAt); let long = await wait(4) { menuLabels(vc).count > 3 }; mouse.up(0)
+                await closeMenu()
+                let beside = CGPoint(x: benchyAt.x + 25, y: benchyAt.y)
+                let stale = router.pendingMenu?.noDrag == false
+                mouse.buttons = .primary
+                mouse.down(0, at: beside); try? await Task.sleep(for: .milliseconds(20))
+                let marked = router.pendingMenu?.noDrag ?? true
+                mouse.up(0); await settle(500)
+                ok = chosen && quiet && kept && busyKept && long && stale && marked && bedMenu && onBed && bedKept && clicked && cleared && own && ["orbit", "pan"].contains(left)
+                note = "Benchy selected \(chosen); drag on empty space \(text(empty)): no menu \(quiet), kept \(kept), kept while busy \(busyKept); on the bed \(text(bed)): menu \"\(plate)\" \(bedMenu), "
+                    + "only after the release \(onBed), kept \(bedKept); click there: menu \(clicked), cleared \(cleared); Benchy's menu \(own), then a left drag on the bed: \(left); "
+                    + "a long press's menu \(long), called old by the next press \(stale && marked)"
+            }
+            _ = try? await app.engine.call("prefs.set", ["kind": "combobox", "key": "right_mouse_drag_action", "value": "1"])
+            await app.refreshViewOptions()
+            check("t7-button-keep", ok && router.mouse.right == 1, note + mouse.problem)
+        }
+
+        if want("t7-button-preview") {
+            // The Preview has no menu and pans as before: seen in Prepare afterwards, which shares the camera.
+            let b0 = await start()
+            vc.win.tab = .preview; await settle(900)
+            let sliced = await wait(180) { app.plateSliced && app.preview.loaded && !app.slice.isRunning }
+            await settle()
+            // In the wide layout the legend lies over the canvas's centre: press where the canvas itself is on top.
+            let free = [0.5, 0.35, 0.25, 0.15].map { CGPoint(x: canvas.bounds.width * $0, y: canvas.bounds.midY) }
+                .first { canvas.window?.hitTest(canvas.convert($0, to: nil), with: nil) === canvas }
+            await drag(.secondary, from: free ?? CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), by: D)
+            let menu = menuSeen
+            vc.win.tab = .prepare; await settle(900)
+            let m = moved(b0, box(benchy))
+            check("t7-button-preview", sliced && onCanvas && followed(m, D) && !menu, "sliced \(sliced), on the canvas \(onCanvas), moved \(text(m)) for 120,80, menu \(menu)")
+        }
+
+        if want("t7-button-finger") {
+            // A finger's long press opens UIKit's own menu as before, also right after a right-button drag.
+            var ok = false, note = "Benchy not found by pick"
+            if let b0 = await start() {
+                // Up and to the left: in a small window the notices at the bottom right would lie over Benchy after a drag by D.
+                let away = CGPoint(x: -D.x, y: -D.y)
+                await drag(.secondary, from: CGPoint(x: b0.midX, y: b0.midY), by: away)
+                if let b = box(benchy) {
+                    let panned = followed(moved(b0, b), away) && !menuSeen && !menuUp()   // else the menu below could be the drag's
+                    let finger = SyntheticTouch(canvas)
+                    finger.down(0, at: CGPoint(x: b.midX, y: b.midY)); let hit = finger.hitView(0) === canvas; try? await Task.sleep(for: .milliseconds(1300)); finger.up(0)
+                    let up = await wait(4) { menuLabels(vc).count > 3 }
+                    let own = router.menuButton?.superview == nil, picked = app.selection == [benchy]
+                    await closeMenu()
+                    ok = panned && hit && up && own && picked
+                    note = "panned without a menu \(panned), finger on the canvas \(hit), then menu \(up), UIKit's own \(own), Benchy selected \(picked)\(finger.problem)"
+                }
+            }
+            check("t7-button-finger", ok, note)
+        }
+        if want("t7-button-design") {
+            // The Design tab: a right drag pans there too. Then with a right drag that does nothing: a press that moved is no
+            // click there (DesignCanvas), a still one is.
+            _ = await app.run("prefs.set", ["kind": "checkbox", "key": "enable_cad_feature", "value": true])
+            await app.refreshViewOptions()
+            await closeMenu(); await app.design.start(); vc.win.tab = .design
+            let open = await wait(8) { app.design.open && !app.design.verbs.isEmpty }
+            await settle(1200)
+            let p = CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), a0 = app.design.context.count
+            router.hover(at: nil); await settle(); await screen("t7-button-design-before"); let before = shot("t7-button-design-before")
+            await settle(900); await screen("t7-button-design-same"); let same = shot("t7-button-design-same")
+            await drag(.secondary, from: p, by: D)
+            let panHit = onCanvas && !menuSeen && app.design.context.count == a0
+            await settle(); await screen("t7-button-design-after"); let after = shot("t7-button-design-after")
+            // The middle of the canvas, clear of the panels at its sides; the shot before the drag shows what changes by itself.
+            let middle = area(canvas.bounds.insetBy(dx: canvas.bounds.width * 0.25, dy: canvas.bounds.height * 0.25))
+            let idle = before.flatMap { b in same.map { $0.diff(b, middle) } } ?? -1, went = same.flatMap { s in after.map { $0.diff(s, middle) } } ?? -1
+            let pans = panHit && idle >= 0 && went > 200 && went > idle * 5
+            _ = await app.run("prefs.set", ["kind": "combobox", "key": "right_mouse_drag_action", "value": "0"])
+            await app.refreshViewOptions(); await settle()
+            let n0 = app.design.context.count
+            await drag(.secondary, from: p, by: D)
+            let hit = onCanvas, dragMenu = menuSeen, n1 = app.design.context.count
+            mouse.down(0, at: p); let on = mouse.hitView(0); try? await Task.sleep(for: .milliseconds(80)); mouse.up(0)
+            let asked = await wait(4) { app.design.context.count > n1 }, up = await wait(3) { menuUp() }
+            await settle(500); await screen("t7-button-design")
+            await closeMenu()
+            // A narrow window, where the 3D view lies on the sidebar page's navigation stack: the same drag must not go back to that page.
+            let frame = vc.parent as? TestFrameController
+            frame?.setSize(width: 600, height: nil)
+            let narrow = await wait(4) { vc.split?.isCollapsed == true && !vc.sidebarIsFront }
+            await settle(900)
+            await drag(.secondary, from: CGPoint(x: canvas.bounds.midX - D.x / 2, y: canvas.bounds.midY), by: D)
+            let hitNarrow = onCanvas, left = vc.sidebarIsFront
+            await screen("t7-button-design-narrow")
+            frame?.setSize(width: nil, height: nil); _ = await rotate(vc, .landscape); await settle(900)
+            _ = await app.run("prefs.set", ["kind": "combobox", "key": "right_mouse_drag_action", "value": "1"])
+            _ = await app.run("prefs.set", ["kind": "checkbox", "key": "enable_cad_feature", "value": false])
+            await app.refreshViewOptions(); await app.design.start(); vc.win.tab = .prepare; await settle()
+            check("t7-button-design", open && pans && hit && on === canvas && narrow && hitNarrow && !left && !dragMenu && n1 == n0 && asked && up && router.mouse.right == 1,
+                  "open \(open); drag that pans: on the canvas without a menu \(panHit), \(went) px differ (\(idle) without it); set to none: on the canvas \(hit), drag: menu \(dragMenu), asked \(n1 - n0) time(s); click on \(on.map { "\(type(of: $0))" } ?? "nil"): asked \(asked), menu \(up); "
+                  + "narrow window \(narrow): on the canvas \(hitNarrow), back to the sidebar page \(left)" + mouse.problem)
+        }
+        vc.perform(.viewDefault); app.deselectAll()
     }
 }

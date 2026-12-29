@@ -1,6 +1,7 @@
 // ImGui over the 3D view (GLCanvas3D's overlays: the 3D navigator, the center of mass details): one context, Orca's
 // font and base style (ImGuiWrapper::init_style), GLES rendering of the draw lists, touch input fed one change per
-// frame (ImGui 1.83 reads the mouse state per frame).
+// frame (ImGui 1.83 reads the mouse state per frame). Each window (Viewport::Window) has its own context, font size and
+// input: two windows may be on displays of different density, and a press in one is not a press in the other.
 #pragma once
 #include <functional>
 #include <string>
@@ -72,6 +73,8 @@ public:
     // UI thread (IP.4): a pointer hovering at x, y (pixels) with no button down, or gone (on false); the next frames hover
     // ImGui's items there. True when it changed
     bool hover(float x, float y, bool on);
+    // the window's canvas closed: no press, pointer or window rectangles stay
+    void drop_input();
     // the press position of the last tap the overlay did not take (for the canvas' own hit tests)
     bool over_window(float x, float y) const;
 };

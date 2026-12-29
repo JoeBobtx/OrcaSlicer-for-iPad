@@ -316,6 +316,16 @@ static json print_action_select(const json &a)
 // validate_path); a queued send clears it (the host tests send without a prepare)
 static std::string g_send_valid_suffix;
 
+// The storage the send dialog opens on. Not as the desktop, which takes the remembered one from any printer, else the first
+// the printer lists: Moonraker lists its writable `config` folder before `gcodes`, and Klipper prints from `gcodes` only.
+// So a Moonraker printer always opens on `gcodes`, and a remembered storage counts only where this printer has it.
+static std::string default_storage(const wxArrayString &names, const std::string &recent, bool moonraker)
+{
+    const auto listed = [&names](const std::string &n) { return names.Index(n) >= 0; };
+    if (moonraker && listed("gcodes")) return "gcodes";
+    return !recent.empty() && listed(recent) ? recent : std::string(names.front());
+}
+
 // Plater::send_gcode_legacy, up to the dialog: the default name, Repetier's groups, PrusaLink's storages. The host
 // queries run in a thread (the desktop blocks with a busy cursor); the dialog's data comes as "printhost_send".
 static json send_prepare(const json &a)
@@ -388,7 +398,7 @@ static json send_prepare(const json &a)
                 e["storage_label"] = _u8L("Upload to storage") + ":";
                 e["storage_names"] = json(std::vector<std::string>(storage_names.begin(), storage_names.end()));
                 e["storage_paths"] = json(std::vector<std::string>(storage_paths.begin(), storage_paths.end()));
-                e["storage"]       = recent_storage.empty() ? std::string(storage_names.front()) : recent_storage;
+                e["storage"]       = default_storage(storage_names, recent_storage, extras_in.host_type == int(htMoonraker));
             } else if (storage_names.size() == 1) {
                 e["storage_info"]   = _u8L("Upload to storage") + ": " + std::string(storage_names.front());
                 e["storage_preset"] = std::string(storage_paths.front());

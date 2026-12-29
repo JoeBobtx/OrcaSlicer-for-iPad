@@ -110,6 +110,7 @@ extension ScriptedFlow {
             return (types, JSON.array(s, "selection").map { [JSON.int($0, "obj", -1), JSON.int($0, "inst", -1), JSON.int($0, "vol", -1)] })
         }
 
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         canvas.setView("iso"); canvas.zoom(to: "plate"); await settle(600)
         app.deselectAll(); _ = await wait(3) { !app.hasSelection }
         let p0 = parts().count

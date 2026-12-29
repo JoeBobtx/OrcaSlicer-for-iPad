@@ -135,6 +135,7 @@ extension ScriptedFlow {
             return parts().last
         }
 
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         canvas.setView("iso"); canvas.zoom(to: "plate"); await settle(600)
         app.deselectAll(); _ = await wait(3) { !app.hasSelection && app.listSelection.isEmpty }
         let p0 = parts().count, n0 = app.objects.count

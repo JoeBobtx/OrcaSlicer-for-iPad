@@ -947,9 +947,15 @@ and then sends `mode_changed`. A run's message (if any) comes as `toast`.
   "G-code files and models cannot be loaded together!"), then `canceled: true`.
 - **Stored paths follow the data container.** iPadOS moves the app's data folder with each update or reinstall. At start the core rewrites the paths it stored
   (the last session's backup, the recent projects, the last used folders) to the container of this launch, so `project.restore_check` and `home.recent` name files that exist.
-- **Restoring a backup** (`project.restore {restore: true}`): the backup holds only the objects added or changed since the project was opened; the importer reads
-  the others from the file named in the backup's `origin.txt` (2.5.1 bbs_3mf.cpp), so the core moves that path to this launch's container too. The app must therefore keep
-  the file it handed to `project.load` (the drive's own file, or its copy in `Working/Imports`) as long as the project is open or its backup can be offered.
+- **Restoring the last session's project** (`project.restore {restore, silent?}`): a backup holds only the objects added or changed since the project was opened or
+  saved; the importer reads the others from the file named in the backup's `origin.txt` (2.5.1 bbs_3mf.cpp). That is the app's working copy or the save's temporary
+  file, gone by then, so the core keeps its own beside the backup: `origin.3mf` (a clone), written when a project is opened or saved, and `project.json` (name and
+  document). The app need not keep the file it handed to `project.load` or `project.save`. The reply is `project.state` with `document`: the user's file of the project
+  (`recent` of the load or save; empty for a new project, or when nothing came back), which Save writes again. `silent` leaves out the messages shown when the project
+  was opened. A restore that fails is not offered again.
+- **`project.restore_check {saved?}`** -> `{available, unsaved?, title?, message?}`: `unsaved: true` with the question's title and message for unsaved changes. With
+  `saved: true` a project without unsaved changes counts too (`unsaved: false`, no text). The app asks for it when iPadOS ended it in the background: that is no crash, so
+  the project comes back without a question. Until `project.restore` or a check that finds nothing, the last session's backup folder stays the one to offer.
 - **`project.backup_now {}`**: queues a backup of the unsaved project behind the pending backup tasks (never written directly: a removal queued by a save would delete it).
   The app calls it when it goes to the background, since iPadOS may end it there without a clean exit.
 - **New Project and opening a project** take over the whole project (2.5.1 `Model::load_from`): the project information, the attached files and the backup folder.

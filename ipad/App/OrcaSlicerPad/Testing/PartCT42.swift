@@ -384,7 +384,7 @@ extension ScriptedFlow {
         if let at, at > 0, case .item(.openProject) = file[at - 1] { placeOK = true }
         let saved = await app.saveProject(as: "t42-recent")
         await app.refreshRecent()
-        let actions = MenuSpec.recentActions(), first = actions.first
+        let actions = MenuSpec.recentActions(vc.actions), first = actions.first
         let entriesOK = saved != nil && first?.title == "1 t42-recent.3mf" && (first?.subtitle ?? "").hasSuffix("t42-recent.3mf")
             && actions.count <= MenuSpec.recentMax && actions.count == min(app.recentItems.count, MenuSpec.recentMax)
         notes.append("after Open Project \(placeOK); saved \(saved != nil); entries \(actions.prefix(2).map(\.title)) of \(actions.count), path ends '\(((first?.subtitle ?? "") as NSString).lastPathComponent)'")
@@ -393,7 +393,7 @@ extension ScriptedFlow {
         let path = MenuSpec.recentEntries(app.recentItems).first?.path ?? ""
         app.newProject()
         _ = await wait(5) { app.objects.isEmpty }
-        MenuSpec.openRecent(path)
+        vc.actions.openRecentPath(path)
         let openOK = await wait(15) { app.objects.count == count && count > 0 }
         for _ in 0..<2 where topAlert() != nil { vc.dismissAlertForTest(); _ = await wait(2) { topAlert() == nil } }
         notes.append("New Project, then the pick: objects \(app.objects.count)/\(count)")

@@ -9,10 +9,14 @@ import Darwin
 final class SyntheticTouch {
     private let view: UIView
     private var slots: [Int: UITouch] = [:]
+    /// The view hit testing found under each finger as it landed: UIKit can clear the touch's own `view` while the press is delivered.
+    private var landed: [Int: UIView] = [:]
     private(set) var problem = ""
 
     /// The touches come from an Apple Pencil (UITouch.type).
     var pencil = false
+    /// The mouse buttons held down (empty = none): the touches then come from a pointer, as a mouse's do.
+    var buttons: UIEvent.ButtonMask = []
     init(_ view: UIView) { self.view = view }
 
     /// IOKit's digitizer event constructors, looked up once (private API; nil when not found).
@@ -99,6 +103,21 @@ final class SyntheticTouch {
         send(t, "setPhase:", int: phase.rawValue)
     }
 
+    /// The buttons of the event being sent: UIKit reads them from the HID event, which has none here.
+    private static var sentButtons: Int?
+    /// UIEvent.buttonMask (and UIKit's own reading of it) answers `sentButtons` while a pointer's event is built and sent.
+    private static let buttonOverride: Void = {
+        for name in ["buttonMask", "_buttonMask"] {
+            let s = NSSelectorFromString(name)
+            guard let touches = UIApplication.shared.perform(NSSelectorFromString("_touchesEvent"))?.takeUnretainedValue() as? UIEvent,
+                  let m = class_getInstanceMethod(object_getClass(touches), s) else { continue }
+            typealias F = @convention(c) (NSObject, Selector) -> Int
+            let real = unsafeBitCast(method_getImplementation(m), to: F.self)
+            let fake: @convention(block) (NSObject) -> Int = { e in MainActor.assumeIsolated { sentButtons } ?? real(e, s) }
+            method_setImplementation(m, imp_implementationWithBlock(fake))
+        }
+    }()
+
     /// One event with every finger still down: the changed ones in their new phase, the rest stationary.
     private func dispatch() {
         guard view.window != nil, let hid = HID.shared else { problem += " no window or IOKit;"; return }
@@ -110,6 +129,9 @@ final class SyntheticTouch {
         guard let event = app.perform(NSSelectorFromString("_touchesEvent"))?.takeUnretainedValue() as? UIEvent else {
             problem += " no _touchesEvent;"; return
         }
+        // Before the touches join the event: UIKit asks the recognisers' delegates (shouldReceive event) as they do.
+        if !buttons.isEmpty { _ = Self.buttonOverride; Self.sentButtons = buttons.rawValue }
+        defer { Self.sentButtons = nil }
         send(event, "_clearTouches", nil)
         send(event, "_setTimestamp:", double: ProcessInfo.processInfo.systemUptime)
         send(event, "_setHIDEvent:", pointer: hidEvent)
@@ -134,6 +156,7 @@ final class SyntheticTouch {
         send(t, "setView:", target)
         send(t, "setTapCount:", int: tapCount)
         if pencil { send(t, "_setType:", int: UITouch.TouchType.pencil.rawValue) }
+        if !buttons.isEmpty { send(t, "_setType:", int: UITouch.TouchType.indirectPointer.rawValue) }
         setLocation(t, wp, reset: true)
         send(t, "_setIsFirstTouchForView:", bool: true)
         if t.responds(to: NSSelectorFromString("setGestureView:")) { send(t, "setGestureView:", target) }
@@ -141,7 +164,7 @@ final class SyntheticTouch {
         if t.responds(to: NSSelectorFromString("_setPathIdentity:")) { send(t, "_setPathIdentity:", int: slot + 2) }
         for (_, o) in slots { setPhase(o, .stationary) }
         setPhase(t, .began)
-        slots[slot] = t
+        slots[slot] = t; landed[slot] = target
         dispatch()
     }
 
@@ -160,11 +183,11 @@ final class SyntheticTouch {
         for (s, o) in slots where s != slot { setPhase(o, .stationary) }
         setPhase(t, .ended)
         dispatch()
-        slots[slot] = nil
+        slots[slot] = nil; landed[slot] = nil
     }
 
     /// The view the first finger landed on (hit testing), to tell an overlay that took the touch.
-    func hitView(_ slot: Int) -> UIView? { slots[slot]?.view }
+    func hitView(_ slot: Int) -> UIView? { landed[slot] }
 
     // MARK: Gestures, with the run loop turning between events
 

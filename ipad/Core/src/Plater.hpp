@@ -65,6 +65,7 @@ public:
     std::set<SelItem>         selection;
     std::string               project_name;
     std::string               project_path;        // the 3MF this project was opened from / saved to
+    std::string               project_document;    // the user's file of this project, whose copy the app opened or saved
     bool                      dirty{false};
     // Slic3r::put_other_changes: unsaved changes that no undo step and no revision shows (project information, attached
     // files, brim ears); the backup writes the project again when this moved (Backup.cpp)

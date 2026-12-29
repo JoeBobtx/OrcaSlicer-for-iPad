@@ -297,6 +297,7 @@ static json load_gcode(const std::string &path, const std::string &name, bool as
 
 void add_to_recent_projects(const std::string &filename);
 void record_recent_project(const std::string &filename);
+void keep_saved_project(const std::string &saved);   // Backup.cpp
 
 void reset_calib_params();
 void reset_presets_for_new_project(bool transfer_preset_changes);
@@ -377,6 +378,8 @@ static json load_files(const json &a)
     }
     bool geometry_only = false;
     // Plater::load_project (Open Project, a recent project): a new project first, saving the open one when wanted
+    // project.restore: the backup of an unsaved project, or the kept copy of one that was not changed since it was saved
+    const bool from_backup = a.contains("restore_origin") || a.value("reopen", false);
     if (a.value("new_project", false)) {
         // T23: the unsaved preset changes are asked about (Save / Discard) unless the project was just saved
         auto check = [](bool yes_or_no) {
@@ -389,7 +392,7 @@ static json load_files(const json &a)
         }
         // T29 (c) 2.5.1 Plater::load_project(filename, "-") (Open Project, a recent project; Plater.cpp 16210-16225): after
         // the save question, determine_load_type: geometry only loads no settings, Cancel keeps the open project
-        if (load_type.empty() && !a.contains("restore_origin") && input_files.size() == 1 && std::regex_match(input_files[0], pattern_3mf))
+        if (load_type.empty() && !from_backup && input_files.size() == 1 && std::regex_match(input_files[0], pattern_3mf))
             switch (determine_load_type(name_of(0), "")) {
             case LoadType::OpenProject: break;
             case LoadType::LoadGeometry: geometry_only = true; break;
@@ -400,6 +403,8 @@ static json load_files(const json &a)
             }
             }
         p.reset_project();
+        // the backup stays the one to offer until it is loaded: the app may be ended in between
+        if (from_backup) core.app_config->update_last_backup_dir(fs::path(input_files[0]).parent_path().string());
         reset_calib_params();
         reset_presets_for_new_project(false);   // Plater::load_project's reset()
     }
@@ -412,13 +417,14 @@ static json load_files(const json &a)
     // the app opens a copy of the user's document: `recent` names the document for the recent list
     const std::string recent_doc = a.value("recent", std::string());
     auto add_recent = [&](const fs::path &opened) {
-        if (restore) return;
+        if (from_backup) return;
         if (!recent_doc.empty()) record_recent_project(recent_doc);
         else add_to_recent_projects(opened.string());
     };
     if (restore) strategy = strategy | LoadStrategy::Restore;
     bool load_model = strategy & LoadStrategy::LoadModel;
     bool opened_project = false;
+    std::string saved_as;   // the opened project's file, which its backups rely on
     bool load_config = strategy & LoadStrategy::LoadConfig;
     bool imperial_units = false;
     const bool ask_multi = a.value("ask_multi", true);
@@ -474,6 +480,7 @@ static json load_files(const json &a)
                 Semver app_version = *Semver::parse(SoftFever_VERSION);
                 const bool is_bambu_studio_project = en_3mf_file_type == En3mfType::From_BBS && file_version > Semver(2, 3, 2);
                 auto info = [&](const std::string &text, const std::string &title) {
+                    if (a.value("silent", false)) return;   // the app's own reopening: these were shown when the user opened it
                     MessageDialog(nullptr, text, title, wxICON_INFORMATION | wxOK).ShowModal();
                 };
                 if (en_3mf_file_type == En3mfType::From_Prusa) {
@@ -542,7 +549,8 @@ static json load_files(const json &a)
                 if (published_config.published && this_load_config) strip_published(p.model());
                 if (this_load_config && !config.empty()) {
                     Preset::normalize(config);
-                    if (!published_config.published && core.app_config->get("no_warn_when_modified_gcodes") != "true") {
+                    // (`silent`: the project comes back after iPadOS ended the app; this was shown when it was opened)
+                    if (!published_config.published && !a.value("silent", false) && core.app_config->get("no_warn_when_modified_gcodes") != "true") {
                         std::set<std::string> modified_gcodes;
                         int validated = preset_bundle.validate_presets(filename, config, modified_gcodes);
                         if (validated == VALIDATE_PRESETS_MODIFIED_GCODES || validated == VALIDATE_PRESETS_PRINTER_NOT_FOUND ||
@@ -686,6 +694,7 @@ static json load_files(const json &a)
             if (type_3mf && load_config && p.model().objects.empty()) {
                 p.model().load_from(model);
                 core.app_config->update_last_backup_dir(p.model().get_backup_path());   // Plater::load_project
+                if (!restore) saved_as = path.string();
             }
             // Texture-to-color (Filaments.cpp): a model with UVs and a texture or with vertex / face colours gets its
             // colours clustered and matched against the filaments before the objects are added
@@ -706,6 +715,7 @@ static json load_files(const json &a)
             } else if (is_project_file) {
                 p.project_name = fs::path(filename).stem().string();
                 p.project_path = path.string();
+                p.project_document = recent_doc;
                 opened_project = true;
                 add_recent(path);
             }
@@ -747,17 +757,19 @@ static json load_files(const json &a)
     p.selection.clear();
     for (size_t idx : obj_idxs) p.selection.insert({int(idx), -1, -1});
     p.changed();
-    if (restore && obj_idxs.empty()) {   // nothing came back: an empty project (Plater::load_project)
+    if (!saved_as.empty()) keep_saved_project(saved_as);
+    if ((restore && obj_idxs.empty()) || (from_backup && !restore && saved_as.empty())) {   // nothing came back: an empty project (Plater::load_project)
         p.project_path.clear();
         p.project_name.clear();
+        p.project_document.clear();
         p.dirty = false;
         Host::event("project", p.state());
         return p.state();
     }
-    if (restore) {   // the restored project keeps its file and stays unsaved
-        const std::string origin = a["restore_origin"];
-        p.project_path = origin;
-        p.project_name = origin.empty() ? std::string() : fs::path(origin).stem().string();
+    if (restore) {   // the restored project keeps its name and file, and stays unsaved
+        p.project_document = a.value("restore_document", std::string());
+        p.project_path = p.project_document.empty() ? a["restore_origin"].get<std::string>() : p.project_document;
+        p.project_name = a.value("restore_name", std::string());
         p.dirty = true;
         Host::event("project", p.state());
         return p.state();

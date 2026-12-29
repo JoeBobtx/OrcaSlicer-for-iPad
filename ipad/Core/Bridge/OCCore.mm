@@ -336,6 +336,7 @@ static json drag_result(const json &j)
 
 @implementation OCViewportImpl {
     orca::MetalRenderer *_renderer;
+    orca::Viewport::Window *_window;   // this canvas's tab, camera and size; the engine keeps the memory (never freed)
     CGFloat _scale;
     BOOL _uiScaleSet;   // setUIScale: called; until then the UI scale is the screen's (GLCanvas3D::get_scale on a Retina Mac)
     CGFloat _insets[4]; // setSafeInsets (points): top, left, bottom, right, applied again when the scale changes
@@ -346,15 +347,23 @@ static json drag_result(const json &j)
     if ((self = [super init])) {
         _scale = 1;
         _renderer = new orca::MetalRenderer(resources.UTF8String ?: "");
+        _window = orca::Viewport::get().open_window();
     }
     return self;
 }
 
-- (void)dealloc { delete _renderer; }
-
-// runs a viewport call inside the guard; a failure is logged and reported as an "error" event
-static bool vp_guard(const char *where, const std::function<void()> &fn)
+- (void)dealloc
 {
+    delete _renderer;
+    if (_window) orca::Viewport::get().close_window(_window);
+}
+// also on every touch: with a window on an external display, UIKit may leave both windows key
+- (void)becomeActive { orca::Viewport::get().activate(_window); }
+
+// runs a viewport call for one window inside the guard; a failure is logged and reported as an "error" event
+static bool vp_guard(orca::Viewport::Window *window, const char *where, const std::function<void()> &fn)
+{
+    orca::Viewport::Use use(window);
     orca::GuardFailure f = orca::guard(fn);
     if (f) orca::report_failure(std::string("viewport ") + where, f);
     return !f;
@@ -362,13 +371,13 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 
 - (void)attachToLayer:(CAMetalLayer *)layer device:(id<MTLDevice>)device
 {
-    vp_guard("attach", [&] { _renderer->attach(layer, device); });
+    vp_guard(_window, "attach", [&] { _renderer->attach(layer, device); });
 }
 
 - (void)resizeToWidth:(CGFloat)width height:(CGFloat)height scale:(CGFloat)scale
 {
     _scale = scale > 0 ? scale : 1;
-    vp_guard("resize", [&] {
+    vp_guard(_window, "resize", [&] {
         _renderer->set_contents_scale(_scale);
         if (!_uiScaleSet) orca::Gizmos::get().set_ui_scale(float(_scale));   // the ImGui panels, navigator and gizmos in points
         orca::Viewport::get().set_points_scale(float(_scale));
@@ -379,35 +388,37 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 
 - (void)setLiveResize:(BOOL)live
 {
-    vp_guard("setLiveResize", [&] { _renderer->set_live_resize(live); });
+    vp_guard(_window, "setLiveResize", [&] { _renderer->set_live_resize(live); });
 }
 
 - (BOOL)drawFrame
 {
     bool more = false;
-    vp_guard("draw", [&] { more = _renderer->draw(); });
+    vp_guard(_window, "draw", [&] { more = _renderer->draw(); });
     return more;
 }
 
-- (void)orbitByDX:(CGFloat)dx dy:(CGFloat)dy { vp_guard("orbit", [&] { orca::Viewport::get().orbit(dx * _scale, dy * _scale); }); }
-- (void)panByDX:(CGFloat)dx dy:(CGFloat)dy { vp_guard("pan", [&] { orca::Viewport::get().pan(dx * _scale, dy * _scale); }); }
+- (void)orbitByDX:(CGFloat)dx dy:(CGFloat)dy { [self becomeActive]; vp_guard(_window, "orbit", [&] { orca::Viewport::get().orbit(dx * _scale, dy * _scale); }); }
+- (void)panByDX:(CGFloat)dx dy:(CGFloat)dy { [self becomeActive]; vp_guard(_window, "pan", [&] { orca::Viewport::get().pan(dx * _scale, dy * _scale); }); }
 - (BOOL)revealSelectionFromTop:(CGFloat)top toBottom:(CGFloat)bottom share:(CGFloat)share
 {
     bool moved = false;
-    vp_guard("reveal", [&] { moved = orca::Viewport::get().reveal_selection(top * _scale, bottom * _scale, share); });
+    vp_guard(_window, "reveal", [&] { moved = orca::Viewport::get().reveal_selection(top * _scale, bottom * _scale, share); });
     return moved;
 }
 - (void)zoomBy:(CGFloat)factor atX:(CGFloat)x y:(CGFloat)y
 {
-    vp_guard("zoom", [&] { orca::Viewport::get().zoom(factor, x * _scale, y * _scale); });
+    [self becomeActive];
+    vp_guard(_window, "zoom", [&] { orca::Viewport::get().zoom(factor, x * _scale, y * _scale); });
 }
-- (void)setView:(NSString *)name { vp_guard("setView", [&] { orca::Viewport::get().set_view(name.UTF8String ?: "iso"); }); }
+- (void)setView:(NSString *)name { vp_guard(_window, "setView", [&] { orca::Viewport::get().set_view(name.UTF8String ?: "iso"); }); }
 - (void)zoomTo:(NSString *)what
 {
     NSString *w = [what copy] ?: @"plate";
+    orca::Viewport::Window *const window = _window;
     BOOL (^zoom)(void) = ^BOOL {
         bool done = true;   // a failure inside is reported once, not retried
-        vp_guard("zoomTo", [&] { done = orca::Viewport::get().zoom_to(w.UTF8String, false); });
+        vp_guard(window, "zoomTo", [&] { done = orca::Viewport::get().zoom_to(w.UTF8String, false); });
         return done;
     };
     if (question_waiting() || calls_held_back() || !zoom()) defer_call(zoom);
@@ -416,7 +427,8 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (NSDictionary<NSString *, id> *)pickAtX:(CGFloat)x y:(CGFloat)y
 {
     NSDictionary *r = @{@"kind": @"empty", @"hit": @NO};
-    vp_guard("pick", [&] {
+    [self becomeActive];
+    vp_guard(_window, "pick", [&] {
         json p = orca::Viewport::get().pick(x * _scale, y * _scale);
         if (!p.contains("kind")) {
             if (p.value("hit", false)) p["kind"] = "object";
@@ -432,12 +444,13 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 {
     if (question_waiting() || g_deferred_drag_ends) return NO;   // a held-back drag end would end this new drag
     bool taken = false;
-    vp_guard("dragStart", [&] { taken = orca::Viewport::get().drag_start(x * _scale, y * _scale); });
+    [self becomeActive];
+    vp_guard(_window, "dragStart", [&] { taken = orca::Viewport::get().drag_start(x * _scale, y * _scale); });
     return taken;
 }
 - (void)dragMoveToX:(CGFloat)x y:(CGFloat)y
 {
-    auto move = [&] { vp_guard("dragMove", [&] { orca::Viewport::get().drag_move(x * _scale, y * _scale); }); };
+    auto move = [&] { vp_guard(_window, "dragMove", [&] { orca::Viewport::get().drag_move(x * _scale, y * _scale); }); };
     if (!orca::Viewport::get().drag_takes_core_lock()) { move(); return; }
     if (question_waiting() || g_deferred_drag_ends) return;
     with_engine_lock(move);   // the lock busy: this step of the drag is dropped, the next one catches up
@@ -445,12 +458,13 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (NSDictionary<NSString *, id> *)dragEnd
 {
     NSDictionary *r = @{};
-    auto end = [&] { vp_guard("dragEnd", [&] { r = ns_from_json(drag_result(orca::Viewport::get().drag_end())); }); };
+    auto end = [&] { vp_guard(_window, "dragEnd", [&] { r = ns_from_json(drag_result(orca::Viewport::get().drag_end())); }); };
     if (!orca::Viewport::get().drag_end_takes_core_lock()) { end(); return r; }
     if (!question_waiting() && !calls_held_back() && with_engine_lock(end)) return r;
     ++g_deferred_drag_ends;
+    orca::Viewport::Window *const window = _window;
     defer_call(^BOOL {
-        if (!with_engine_lock([] { vp_guard("dragEnd", [] { orca::Viewport::get().drag_end(); }); })) return NO;
+        if (!with_engine_lock([window] { vp_guard(window, "dragEnd", [] { orca::Viewport::get().drag_end(); }); })) return NO;
         --g_deferred_drag_ends;
         return YES;
     });
@@ -464,6 +478,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
     const Touch  k  = Touch(kind);
     const double px = x * _scale, py = y * _scale;
     const int    mods = int(modifiers);
+    if (k == Touch::Press) [self becomeActive];
     bool taken = false;
     // A press dropped while the engine was busy: when the finger lifts where it came down, the tap still counts.
     static bool   missed = false;
@@ -471,7 +486,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
     if (k == Touch::Drag && missed && std::hypot(px - missed_x, py - missed_y) > 6 * _scale) missed = false;
     const bool tap = k == Touch::Release && missed;
     if (k != Touch::Drag && k != Touch::Hover) missed = false;
-    auto send = [&] { vp_guard("designTouch", [&] {
+    auto send = [&] { vp_guard(_window, "designTouch", [&] {
         if (tap) orca::cad_view::touch(Touch::Press, px, py, mods);
         taken = orca::cad_view::touch(k, px, py, mods);
     }); };
@@ -479,8 +494,9 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
     if (k == Touch::Press) { missed = true; missed_x = px; missed_y = py; }
     if (k == Touch::Press || k == Touch::Drag || k == Touch::Hover) return NO;   // busy: dropped, as a gizmo drag's
     ++g_deferred_drag_ends;   // the end of a gesture or a tap must arrive; no new one starts before it
+    orca::Viewport::Window *const window = _window;
     defer_call(^BOOL {
-        if (!with_engine_lock([=] { vp_guard("designTouch", [=] {
+        if (!with_engine_lock([=] { vp_guard(window, "designTouch", [=] {
                 if (tap) orca::cad_view::touch(Touch::Press, px, py, mods);
                 orca::cad_view::touch(k, px, py, mods);
             }); })) return NO;
@@ -492,7 +508,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 
 - (void)hoverAtX:(CGFloat)x y:(CGFloat)y
 {
-    vp_guard("hover", [&] {
+    vp_guard(_window, "hover", [&] {
         orca::Viewport &vp = orca::Viewport::get();
         const bool gone = isnan(x) || isnan(y);
         // IP.4: ImGui's windows (the focus mode plate switcher) see the pointer; PartPlate's icons take their hover form
@@ -520,18 +536,20 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 {
     if (question_waiting() || calls_held_back()) return NO;
     bool taken = false;
-    with_engine_lock([&] { vp_guard("layersPress", [&] { taken = orca::LayersEditing::get().press(x * _scale, y * _scale, int(action)); }); });
+    [self becomeActive];
+    with_engine_lock([&] { vp_guard(_window, "layersPress", [&] { taken = orca::LayersEditing::get().press(x * _scale, y * _scale, int(action)); }); });
     return taken;
 }
 - (void)layersMoveToX:(CGFloat)x y:(CGFloat)y
 {
     if (question_waiting()) return;
-    with_engine_lock([&] { vp_guard("layersMove", [&] { orca::LayersEditing::get().move(x * _scale, y * _scale); }); });
+    with_engine_lock([&] { vp_guard(_window, "layersMove", [&] { orca::LayersEditing::get().move(x * _scale, y * _scale); }); });
 }
 - (void)layersRelease
 {
+    orca::Viewport::Window *const window = _window;
     BOOL (^release)(void) = ^BOOL {
-        return with_engine_lock([] { vp_guard("layersRelease", [] { orca::LayersEditing::get().release(); }); });
+        return with_engine_lock([window] { vp_guard(window, "layersRelease", [] { orca::LayersEditing::get().release(); }); });
     };
     if (question_waiting() || calls_held_back() || !release()) defer_call(release);
 }
@@ -542,14 +560,14 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 }
 - (void)setPreview:(BOOL)on plate:(NSInteger)plate shown:(BOOL)previewShown
 {
-    vp_guard("setPreview", [&] {
+    vp_guard(_window, "setPreview", [&] {
         orca::Viewport::get().set_preview(on, previewShown);
         if (on) orca::Preview::get().show_plate(int(plate));
     });
 }
 - (void)previewSet:(NSDictionary<NSString *, id> *)args
 {
-    vp_guard("previewSet", [&] {
+    vp_guard(_window, "previewSet", [&] {
         json j = json_from_ns(args ?: @{});
         orca::Preview::get().set(j);
         orca::Viewport::get().request_redraw();
@@ -558,7 +576,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (NSDictionary<NSString *, id> *)overlay
 {
     NSDictionary *r = @{};
-    vp_guard("overlay", [&] {
+    vp_guard(_window, "overlay", [&] {
         json j = orca::Viewport::get().overlay();
         r = j.is_object() ? ns_from_json(j) : @{@"result": ns_from_json(j)};
     });
@@ -567,13 +585,13 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (void)setUIScale:(CGFloat)scale
 {
     _uiScaleSet = YES;
-    vp_guard("setUIScale", [&] { orca::Gizmos::get().set_ui_scale(float(scale)); });
+    vp_guard(_window, "setUIScale", [&] { orca::Gizmos::get().set_ui_scale(float(scale)); });
 }
 - (void)setSafeInsetsTop:(CGFloat)top left:(CGFloat)left bottom:(CGFloat)bottom right:(CGFloat)right
 {
     _insets[0] = top; _insets[1] = left; _insets[2] = bottom; _insets[3] = right;   // kept in points: a later resize rescales them
     const CGFloat k = _scale;   // points -> the camera's pixels
-    vp_guard("setSafeInsets", [&] { orca::Viewport::get().set_safe_insets(float(top * k), float(left * k), float(bottom * k), float(right * k)); });
+    vp_guard(_window, "setSafeInsets", [&] { orca::Viewport::get().set_safe_insets(float(top * k), float(left * k), float(bottom * k), float(right * k)); });
 }
 - (void)setShift:(BOOL)down { orca::shift_down = down; }
 - (void)setControl:(BOOL)down { orca::ctrl_down = down; }
@@ -581,14 +599,14 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 {
     if (question_waiting()) return NO;
     bool taken = false;
-    vp_guard("comTap", [&] { taken = orca::Viewport::get().center_of_mass_tap(x * _scale, y * _scale); });
+    vp_guard(_window, "comTap", [&] { taken = orca::Viewport::get().center_of_mass_tap(x * _scale, y * _scale); });
     return taken;
 }
 - (BOOL)navigatorTouchAtX:(CGFloat)x y:(CGFloat)y action:(NSInteger)action
 {
     if (question_waiting()) return NO;
     bool taken = false;
-    vp_guard("navigatorTouch", [&] { taken = orca::Viewport::get().navigator_touch(float(x * _scale), float(y * _scale), int(action)); });
+    vp_guard(_window, "navigatorTouch", [&] { taken = orca::Viewport::get().navigator_touch(float(x * _scale), float(y * _scale), int(action)); });
     return taken;
 }
 - (void)setNavigatorTouchEnabled:(BOOL)on { orca::Viewport::get().set_navigator_touch(on); }
@@ -596,7 +614,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 {
     if (question_waiting()) return NO;
     bool taken = false;
-    with_engine_lock([&] { vp_guard("paintTap", [&] { taken = orca::Viewport::get().paint_tap(x * _scale, y * _scale); }); });
+    with_engine_lock([&] { vp_guard(_window, "paintTap", [&] { taken = orca::Viewport::get().paint_tap(x * _scale, y * _scale); }); });
     return taken;
 }
 
@@ -604,7 +622,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (nullable NSData *)renderOffscreenWidth:(NSInteger)width height:(NSInteger)height device:(id<MTLDevice>)device
 {
     NSData *out = nil;
-    vp_guard("offscreen", [&] {
+    vp_guard(_window, "offscreen", [&] {
         std::vector<uint8_t> px;
         if (_renderer->render_offscreen(device, int(width), int(height), px)) out = [[NSData alloc] initWithBytes:px.data() length:px.size()];
     });
@@ -615,7 +633,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (NSDictionary<NSString *, NSNumber *> *)ringGrabber
 {
     NSDictionary *r = @{};
-    vp_guard("ringGrabber", [&] {
+    vp_guard(_window, "ringGrabber", [&] {
         Slic3r::Vec2d g;
         if (orca::Gizmos::get().emboss_ring_grabber(orca::Viewport::get().camera(), g)) r = @{@"x": @(g.x() / _scale), @"y": @(g.y() / _scale)};
     });
@@ -627,7 +645,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (NSArray<NSDictionary *> *)gizmoGrabbers
 {
     NSMutableArray *r = [NSMutableArray array];
-    vp_guard("gizmoGrabbers", [&] {
+    vp_guard(_window, "gizmoGrabbers", [&] {
         for (const auto &g : orca::Viewport::get().gizmo_grabbers())
             [r addObject:@{@"id": @(g.first), @"x": @(g.second.x() / _scale), @"y": @(g.second.y() / _scale)}];
     });
@@ -636,7 +654,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 - (NSDictionary<NSString *, NSNumber *> *)projectWorldX:(double)x y:(double)y z:(double)z
 {
     NSDictionary *r = @{};
-    vp_guard("projectWorld", [&] {
+    vp_guard(_window, "projectWorld", [&] {
         const Slic3r::Vec2d p = orca::Gizmos::project_point(orca::Viewport::get().camera(), Slic3r::Vec3d(x, y, z));
         r = @{@"x": @(p.x() / _scale), @"y": @(p.y() / _scale)};
     });
@@ -648,7 +666,7 @@ static bool vp_guard(const char *where, const std::function<void()> &fn)
 {
     return @{@"cpu_ms": @(_renderer->last_cpu_ms()), @"gpu_ms": @(_renderer->last_gpu_ms()), @"wait_ms": @(_renderer->last_wait_ms()),
              @"segments": @(_renderer->last_segments()), @"options": @(_renderer->last_options()), @"paths": @(_renderer->path_diagnostics().c_str()), @"more": @(_renderer->last_more()),
-             @"fresh_segments": @(_renderer->last_fresh_segments())};
+             @"fresh_segments": @(_renderer->last_fresh_segments()), @"preview": @(_renderer->last_preview())};
 }
 
 @end

@@ -22,6 +22,8 @@ using namespace Slic3r;
 
 namespace orca {
 
+void offer_backup_folder(const std::string &dir);   // Backup.cpp
+
 // PartPlate.cpp
 static const double LOGICAL_PART_PLATE_GAP = 1. / 5.;
 static const size_t MAX_UNDO = 50;
@@ -272,7 +274,7 @@ void Plater::reset_project()
     {
         Model m;
         model().load_from(m);
-        Core::get().app_config->update_last_backup_dir(model().get_backup_path());
+        offer_backup_folder(model().get_backup_path());
     }
     plates.assign(1, Plate());
     current_plate = 0;
@@ -283,6 +285,7 @@ void Plater::reset_project()
     m_redo.clear();
     project_name.clear();
     project_path.clear();
+    project_document.clear();
     pending_published() = {};
     set_cad_recipe({});   // Plater::priv::reset (2.5.4): the recipe and the Design tool's document go
     changed();

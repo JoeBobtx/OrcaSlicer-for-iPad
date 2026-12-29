@@ -37,15 +37,14 @@
 - **Touch.** One finger turns the view, two fingers move and zoom it, and a long press opens a model's menu. Small buttons react to a finger-sized area around them. Swiping three fingers left or right undoes or redoes.¹
 - **Apple Pencil.** Paint supports, seams and colours, or sketch, with the Pencil while a finger moves the view. Your resting palm does nothing. In the paint tools, a double tap switches to the eraser and back. Squeezing a Pencil Pro opens a menu at its tip.
 - **Keyboard.¹** OrcaSlicer's keyboard shortcuts work, and you can change them. The desktop program's menus are in the iPad's menu bar.
-- **Mouse and trackpad.¹** Scroll or pinch to zoom, right-click for menus, and point at a button to see what it does. The controls get more compact while you use a pointer.
-- **Portrait, landscape and window sizes.¹** The layout follows the size of the window. In portrait, a tool's panel moves below the model.
-- **Files.** Open models and projects from the Files app, or drop them on the window.¹ Your projects can be kept in a folder you choose, such as one in iCloud Drive.
+- **Mouse and trackpad.¹** Scroll or pinch to zoom, drag with the right button to move the view, right-click for menus, and point at a button to see what it does. The controls get more compact while you use a pointer.
+- **Portrait, landscape and window sizes.¹** The layout follows the size of the window. In portrait, a tool's panel moves below the model. Drag the sidebar's edge in Prepare to make it wider or narrower.
+- **Files.** Open models and projects from the Files app, or drop them on the window.¹ Your projects can be kept in a folder you choose, such as one in iCloud Drive. If iPadOS closes the app while you use another one, your project comes back the next time you open it, unsaved changes included.¹
 - **Speed.** The 3D view draws at up to 120 frames per second, and iPadOS can run the app in Game Mode.
-- **More than one window.²** File > New Window opens another window on the same project, so one can show Prepare and the other Preview.
+- **More than one window.¹** File > New Window opens another window on the same project, so one can show Prepare and the other Preview. Each keeps its own view, but [a few things are shared](#known-issues).
 - **External monitor.** On an iPad that can extend its desktop to a monitor, you can move the app's window there and it adapts to that screen. This works on a real monitor. There is no special second-screen view yet, such as a Preview that opens on the monitor by itself.
 
-¹ Passed our tests in the iPad Simulator, but nobody has confirmed it on a real iPad yet.<br>
-² Built in, but it has a bug for now: see [Known issues](#known-issues).
+¹ Passed our tests in the iPad Simulator, but nobody has confirmed it on a real iPad yet.
 
 ## What doesn't work yet
 
@@ -60,7 +59,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 
 ## Known issues
 
-*As of December 28, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
+*As of December 29, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
 
 **Not tested enough yet**
 
@@ -74,7 +73,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 
 **Limits you will notice**
 
-- **Two windows can show the same view.** With two windows open (File > New Window), both can end up showing the same view, such as Preview in both. A fix is in the works.
+- **Two windows share a few things.** With two windows open, the Assembly view, the Design tab, and the plate and layer sliders in Preview are the same in both.
 - **Slicing and uploading pause when you leave the app or the iPad locks.** Keep the app on the screen during a long slice.
 - **"Browse" for a printer on your network will probably find nothing.** iPadOS allows that search only with a permission from Apple that free accounts can't get. Type the printer's address instead.
 - **The app is in English only.** The desktop program's translations are not included yet.

@@ -49,6 +49,7 @@ cleanup() {
   [ -n "$CLOUD_PID" ] && kill "$CLOUD_PID" 2>/dev/null
   [ -n "$HOSTS_PID" ] && kill "$HOSTS_PID" 2>/dev/null
   xcrun simctl terminate "$SIM" "$BID" >/dev/null 2>&1; xcrun simctl shutdown "$SIM" >/dev/null 2>&1; echo "[flow] Simulator shut down"
+  [ -n "${FLOW_AFTER:-}" ] && "$FLOW_AFTER"   # a step of its own while this run still holds the Simulator (Scripts/window-drag)
   release_simlock
 }
 trap cleanup EXIT

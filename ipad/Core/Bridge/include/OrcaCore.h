@@ -99,6 +99,10 @@ typedef NS_ENUM(NSInteger, OCDesignTouch) {
 /// in the same transaction. `scale` above becomes the layer's contentsScale (displayScale).
 @optional   // added 2026-11-03: optional, so existing conformers (the app's MockViewport) still compile
 - (void)setLiveResize:(BOOL)live;
+/// D52: several canvases (File > New Window) each keep their own tab, camera and size. The canvas the user works in
+/// says so here (its window became key): commands that name no canvas (a menu's view command, a gizmo's panel) use its
+/// camera and tab.
+- (void)becomeActive;
 /// T29: the last frame's timings (`cpu_ms`, `gpu_ms`: the core's encode and the GPU's time) for Preferences >
 /// Graphics "Show render timings" (GLCanvas3D::_render_fps_overlay).
 - (NSDictionary<NSString *, id> *)frameStats;

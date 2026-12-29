@@ -14,6 +14,7 @@ extension ScriptedFlow {
             for s in t5Steps where want(s) { check(s, e.isMock, e.isMock ? "mock engine: the core runs the plate menu" : "fixtures missing") }
             return
         }
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         vc.win.tab = .prepare; vc.win.gizmo = nil
         let canvas = vc.canvas, vp = canvas.viewport!
         func settle(_ ms: Int = 600) async { canvas.setNeedsRedraw(); try? await Task.sleep(for: .milliseconds(ms)) }

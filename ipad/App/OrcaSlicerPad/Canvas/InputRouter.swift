@@ -9,7 +9,7 @@ import UIKit
 /// | 1-finger drag or left drag                              | dragStartAt; if NO: orbit                 |
 /// | 2-finger drag, right/middle drag, ⌥ + trackpad scroll   | pan (section plane while the view is cut) |
 /// | pinch (touch, trackpad), wheel, 2-finger trackpad scroll| zoom at the point                         |
-/// | long press (touch), right/secondary click               | pickAt, then a native context menu        |
+/// | long press (touch), right click (its release, no drag)  | pickAt, then a native context menu        |
 /// | pointer or Pencil hover                                 | hoverAt (NAN, NAN on exit)                |
 /// | trackpad rotate                                         | orbit around Z (iPad addition)            |
 /// | Shift on a hardware keyboard                            | setShift (from MainViewController)        |
@@ -41,8 +41,11 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
     /// The Pencil's touch: while it is down a finger or the palm starts nothing.
     private weak var pencilTouch: UITouch?
     private var pencilPoint: CGPoint?
-    /// The squeeze menu's button (canvasMenu at the Pencil's tip), on the canvas while its menu is up.
-    private(set) weak var pencilMenuButton: PencilMenuButton?
+    /// The button of a squeeze's or right click's menu (canvasMenu at that point), on the canvas while its menu is up.
+    private(set) weak var menuButton: CanvasMenuButton?
+    /// The pointer's touch that went down with the right (secondary) button.
+    private weak var rightTouch: UITouch?
+    private var rightPressed: Bool { rightTouch.map { $0.phase != .ended && $0.phase != .cancelled } ?? false }
     /// The other-button drag's button: middle (button 3) or right (secondary).
     private var otherIsMiddle = false
     private var lastHover: CGPoint?
@@ -183,7 +186,10 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
         layers.allowedTouchTypes = [direct, pencil, pointer]
         layersPress = layers
 
-        for g in [counter, layers, tap, doubleTap, drag, twoFinger, otherButtons, scroll, pinch, rotate, hover] as [UIGestureRecognizer] {
+        let rightClick = RightClick(target: self, action: #selector(onRightClick(_:)))
+        rightClick.allowedTouchTypes = [pointer]
+
+        for g in [counter, layers, tap, doubleTap, drag, twoFinger, otherButtons, rightClick, scroll, pinch, rotate, hover] as [UIGestureRecognizer] {
             g.delegate = self
             canvas.addGestureRecognizer(g)
         }
@@ -295,6 +301,9 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
     }
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        // A button whose drag leaves the camera alone (none, or the touchpad style) still clicks, as the desktop's
+        // ignore_right_up, which only a camera move sets.
+        if g === otherButtonDrag { return !mouse.touchpad && (otherIsMiddle ? mouse.middle : mouse.right) != 0 }
         guard g === layersPress else { return true }
         return layersDown(at: g.location(in: canvas),
                           action: Self.layersAction(buttons: g.buttonMask, shift: g.modifierFlags.contains(.shift) || shiftDown))
@@ -563,12 +572,16 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
             // The long-press menu's prefetch (selection.set, menu.get) may hold the engine lock right now:
             // then the core answers "no" to the grab and "nothing" to a pick, whatever is under the finger.
             let menuBusy = pendingMenu.map { $0.started && $0.items == nil } ?? false
-            // A press answered "busy" and not picked again yet may be on an object too.
-            let menuObject = pendingMenu?.object != nil || pendingMenu?.resolve != nil
+            let held = pendingMenu
             pendingMenu?.cancel(); pendingMenu = nil
             var start = CGPoint(x: p.x - translation.x, y: p.y - translation.y)
             if let d = touchDown, d.live, hypot(d.at.x - start.x, d.at.y - start.y) < 80 { start = d.at }
             touchDown = nil
+            // This press's own menu was asked for on an object. A press answered "busy" and not picked again yet may be on
+            // one too. A menu from an earlier press or a click says nothing about this drag.
+            let menuObject = held.map { m in
+                !m.noDrag && (m.object != nil || m.resolve != nil) && m.point.map { hypot($0.x - start.x, $0.y - start.y) < 40 } ?? false
+            } ?? false
             if fingerNavigates {   // only the Pencil draws: the finger moves the view
                 pressGizmo = nil; pressPick = nil
                 if vp.navigatorTouchAt(x: start.x, y: start.y, action: 0) { mode = .navigator } else {
@@ -914,10 +927,16 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
         // GLCanvas3D::on_mouse: a finger or button going down first closes the Arrange options window and does nothing
         // else (_deactivate_arrange_menu); the rest of that touch stays out of every recogniser.
         if event.type == .touches, let touches = event.allTouches {
+            if let t = touches.first(where: { $0.phase == .began }) { rightTouch = event.buttonMask.contains(.secondary) ? t : nil }
             if touches.contains(where: { closingTouches.contains($0) }) { return false }
+            // A right or middle press closes it too, but goes on: its drag pans and the right one's release opens the menu.
+            // It never edits the layer heights (the desktop returns before _perform_layer_editing_action).
             if touches.contains(where: { $0.phase == .began }), actions?.canvasDownClosesMenu() == true {
-                touches.forEach { closingTouches.add($0) }
-                return false
+                if event.buttonMask.isDisjoint(with: [.secondary, .button(3)]) {
+                    touches.forEach { closingTouches.add($0) }
+                    return false
+                }
+                if g === layersPress { return false }
             }
         }
         let buttons = event.buttonMask
@@ -932,7 +951,10 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
             pointerDrag = !buttons.isEmpty
             // Where the finger or button went down: the drag picks there, as the desktop's mouse-down.
             // The pan is recognised only after some movement, and its .began translation can be zero.
-            if let t = event.allTouches?.first(where: { $0.phase == .began }) { touchDown = TouchDown(at: t.location(in: canvas), touch: t) }
+            if let t = event.allTouches?.first(where: { $0.phase == .began }) {
+                touchDown = TouchDown(at: t.location(in: canvas), touch: t)
+                pendingMenu?.noDrag = true   // an earlier press's menu: this press asks for its own later
+            }
             if !buttons.isEmpty { return buttons == .primary }
         }
         return true
@@ -957,14 +979,32 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
 
     // MARK: Context menu (long press, right click)
 
+    /// The desktop opens the menu when the right button comes up, and only if the camera did not move (GLCanvas3D::on_mouse,
+    /// RightUp and ignore_right_up). UIKit asks here as the button goes down, and a menu then takes the drag that pans.
+    /// So a right press gets none here: RightClick opens it on the release.
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let menu = canvasMenu(at: location) else { return nil }
+        guard !rightPressed, let menu = canvasMenu(at: location) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu() }
     }
 
-    /// The menu for a point of the 3D view, nil where there is none: the long press (right click) and the Pencil's squeeze.
-    func canvasMenu(at location: CGPoint) -> (() -> UIMenu?)? {
+    /// The Design tab has its own rule (DesignCanvas::on_mouse): a press that moved is no click, and it counts where it went down.
+    @objc private func onRightClick(_ g: RightClick) {
+        guard g.state == .ended else { return }
+        if design { if !g.travelled { openMenu(at: g.pressed) }; return }
+        // A drag that moves no camera counts where it went down too (_picking_pass rests while m_mouse.dragging) and clears no
+        // selection: on empty space nothing happens, on a plate's bed that plate's menu opens.
+        let dragged = g.travelled && (mouse.touchpad || mouse.right == 0)
+        let p = dragged ? g.pressed : g.location(in: canvas)
+        if dragged, app.hasSelection, actions?.vc?.win.gizmo == nil {
+            let pick = tapPick(at: p)
+            if JSON.string(pick, "kind") != "busy", pressOf(pick) == nil, pick["bed_plate"] == nil { return }
+        }
+        openMenu(at: p, shownAt: g.location(in: canvas), keepSelection: dragged)
+    }
+
+    /// The menu for a point of the 3D view, nil where there is none: the long press, the right click and the Pencil's squeeze.
+    func canvasMenu(at location: CGPoint, keepSelection: Bool = false) -> (() -> UIMenu?)? {
         if design { return multi ? nil : designMenu(at: location) }
         // A painter is open: a resting finger or Pencil paints, so no menu (the desktop paints with the right button too).
         guard !preview, !multi, !painting else { return nil }
@@ -1003,7 +1043,7 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
         if object == nil, JSON.string(pick, "kind") == "busy" {
             busyMenuRetries += 1
             log("long press at \(Int(location.x)),\(Int(location.y)): the core answered busy, picked again after the next frame")
-            guard let items = actions?.prefetchCoreMenu(object: nil, resolve: { [weak self] in await self?.settledMenuPick(at: location) }) else { return nil }
+            guard let items = actions?.prefetchCoreMenu(object: nil, keepSelection: keepSelection, resolve: { [weak self] in await self?.settledMenuPick(at: location) }) else { return nil }
             items.point = location
             pendingMenu = items
             return { [weak self] in
@@ -1022,7 +1062,7 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
         // Round 5b: the core's menu for this selection (menu.get / menu.run, CoreContextMenu.swift),
         // fetched now, while UIKit runs the press's lift animation.
         let plate = object == nil ? (pick["bed_plate"] as? NSNumber)?.intValue : nil   // a plate's empty bed: its menu
-        guard let items = actions?.prefetchCoreMenu(object: object, plate: plate) else { return nil }
+        guard let items = actions?.prefetchCoreMenu(object: object, plate: plate, keepSelection: keepSelection) else { return nil }
         items.point = location
         pendingMenu = items
         return { [weak self] in
@@ -1063,6 +1103,24 @@ final class InputRouter: NSObject, UIGestureRecognizerDelegate, UIContextMenuInt
         params.backgroundColor = .clear
         return UITargetedPreview(view: dot, parameters: params)
     }
+}
+
+/// A click of the right (secondary) button, recognised as the button comes up however long it was held. A drag of that
+/// button (otherButtonDrag) begins first and so ends it.
+private final class RightClick: UIGestureRecognizer {
+    private(set) var pressed = CGPoint.zero
+    private(set) var travelled = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard event.buttonMask.contains(.secondary), let t = touches.first else { state = .failed; return }
+        pressed = t.location(in: view); travelled = false
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let p = touches.first?.location(in: view) else { return }
+        travelled = travelled || max(abs(p.x - pressed.x), abs(p.y - pressed.y)) > 3   // kCadRightClickDriftPx
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .ended }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .cancelled }
 }
 
 /// Counts the direct touches on the canvas without taking part in recognition: it never recognises, cancels
@@ -1122,27 +1180,31 @@ extension InputRouter: UIPencilInteractionDelegate {
         case .switchEraser, .switchPrevious:
             if design { app.design.switchTool() } else if !preview { vc.switchGizmo() }
         default:
-            pencilMenu(at: p ?? hoverPoint ?? pencilPoint ?? CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
+            openMenu(at: p ?? hoverPoint ?? pencilPoint ?? CGPoint(x: canvas.bounds.midX, y: canvas.bounds.midY))
         }
         canvas.setNeedsRedraw()
     }
 
-    /// A long press's menu without the press: a button at the Pencil's tip opens it.
-    private func pencilMenu(at p: CGPoint) {
-        guard canvas.bounds.contains(p), let menu = canvasMenu(at: p)?() else { return }
-        pressGizmo = nil; pressPick = nil   // no drag follows
-        pencilMenuButton?.removeFromSuperview()
-        let b = PencilMenuButton(frame: CGRect(x: p.x - 1, y: p.y - 1, width: 2, height: 2))
+    /// A long press's menu without the press (the Pencil's squeeze, a right click) for what is at `p`: a button opens it there,
+    /// or at `shownAt` (the desktop shows a moved right press's menu where the button went up).
+    private func openMenu(at p: CGPoint, shownAt: CGPoint? = nil, keepSelection: Bool = false) {
+        defer { pressGizmo = nil; pressPick = nil }   // no drag follows
+        guard canvas.bounds.contains(p), let menu = canvasMenu(at: p, keepSelection: keepSelection)?() else { return }
+        let at = shownAt.flatMap { canvas.bounds.contains($0) ? $0 : nil } ?? p
+        pendingMenu?.noDrag = true
+        pendingMenu?.point = at   // Add text goes where the menu is (set_popup_menu_position)
+        menuButton?.removeFromSuperview()
+        let b = CanvasMenuButton(frame: CGRect(x: at.x - 1, y: at.y - 1, width: 2, height: 2))
         b.menu = menu
         b.showsMenuAsPrimaryAction = true
         canvas.addSubview(b)
-        pencilMenuButton = b
+        menuButton = b
         b.performPrimaryAction()
     }
 }
 
 /// Leaves the canvas with its menu.
-final class PencilMenuButton: UIButton {
+final class CanvasMenuButton: UIButton {
     private(set) var shown = false
     override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                          animator: (any UIContextMenuInteractionAnimating)?) {

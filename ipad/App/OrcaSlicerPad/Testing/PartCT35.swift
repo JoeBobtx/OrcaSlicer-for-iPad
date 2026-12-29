@@ -93,6 +93,7 @@ extension ScriptedFlow {
         func coreRanges() async -> [[Double]] { (await layers()).map { [JSON.double($0, "min", -1), JSON.double($0, "max", -1)] } }
         func fmt(_ r: [[Double]]) -> String { r.map { "\(AppModel.layerZText($0[0]))-\(AppModel.layerZText($0[1]))" }.joined(separator: ", ") }
 
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         canvas.setView("iso"); canvas.zoom(to: "plate"); await settle(600)
         app.deselectAll(); _ = await wait(3) { !app.hasSelection }
 

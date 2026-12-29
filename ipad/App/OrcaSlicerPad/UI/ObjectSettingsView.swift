@@ -51,7 +51,7 @@ struct ObjectSettingsContent: View {
                     .font(.system(size: d.smallFont)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(categories, id: \.self) { cat in
-                Text(cat.isEmpty ? "Other" : cat).font(.system(size: d.smallFont, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 4)
+                SettingsHeading(title: cat.isEmpty ? "Other" : cat, d: d).padding(.top, 4)
                 ForEach(overrides.filter { $0.category == cat }) { o in row(o, d).modifier(JumpMark(kind: .print, key: o.key)) }
             }
         }

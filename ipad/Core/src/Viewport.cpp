@@ -272,6 +272,85 @@ Viewport &Viewport::get()
     return v;
 }
 
+// -------------------------------------------------------------------------------------------------------------------
+// windows
+
+static thread_local Viewport::Window *t_window = nullptr;
+
+Viewport::Use::Use(Window *w) : m_before(t_window) { t_window = w; }
+Viewport::Use::~Use() { t_window = m_before; }
+
+Viewport::Viewport() { m_active = &m_windows.emplace_back(); }
+
+Viewport::Window &Viewport::win() const { return t_window ? *t_window : *m_active.load(); }
+
+std::vector<Viewport::Window *> Viewport::windows()
+{
+    std::lock_guard<std::mutex> l(m_windows_mutex);
+    std::vector<Window *> out;
+    for (Window &w : m_windows)
+        if (w.used) out.push_back(&w);
+    if (out.empty()) out.push_back(m_active.load());   // no canvas yet, or all closed
+    return out;
+}
+
+Viewport::Window *Viewport::open_window()
+{
+    std::lock_guard<std::mutex> cl(m_cam_mutex);
+    std::lock_guard<std::mutex> l(m_windows_mutex);
+    Window *const from = m_active;
+    if (!from->used) {   // the first canvas, or the first after all were closed
+        from->used = true;
+        return from;
+    }
+    Window *w = nullptr;
+    for (Window &o : m_windows)
+        if (!o.used) { w = &o; break; }
+    if (!w) w = &m_windows.emplace_back();
+    w->cam               = from->cam;
+    w->cam_saved         = from->cam_saved;
+    w->prevent_auto_type = from->prevent_auto_type;
+    w->preview           = from->preview.load();
+    w->preview_shown     = from->preview_shown.load();
+    w->zoom_to_bed       = false;
+    for (int i = 0; i < 4; ++i) w->inset[i] = from->inset[i].load();
+    w->points_k          = from->points_k.load();
+    w->ui_scale          = from->ui_scale.load();
+    w->hover_icon        = -1;
+    w->used              = true;
+    return w;
+}
+
+void Viewport::close_window(Window *w)
+{
+    {   // a press or a pointer it had ends with it: the next canvas may take its place
+        Use use(w);
+        ImGuiOverlay::get().drop_input();
+    }
+    {
+        std::lock_guard<std::mutex> l(m_windows_mutex);
+        w->used = false;
+        if (m_active == w)
+            for (Window &o : m_windows)
+                if (o.used) { m_active = &o; break; }
+    }
+    update_preview_shown();
+}
+
+void Viewport::activate(Window *w)
+{
+    std::lock_guard<std::mutex> l(m_windows_mutex);
+    if (w->used) m_active = w;
+}
+
+// T34: Plater::priv's preview state for the auto re-slice (schedule_auto_reslice_if_needed only while the Preview shows)
+void Viewport::update_preview_shown()
+{
+    bool shown = false;
+    for (Window *w : windows()) shown |= w->preview_shown;
+    set_auto_reslice_preview_shown(shown);
+}
+
 void plugins_gl_created();   // PluginsUi.cpp: host.gl_info()
 
 static std::atomic<unsigned> g_gl_generation{0};
@@ -297,15 +376,15 @@ void Viewport::gl_created()
     glGenBuffers(1, &g_lines_vbo);
     m_gl_ready = true;
     m_dirty = true;
-    if (Core::get().app_config) { std::lock_guard<std::mutex> l(m_cam_mutex); m_cam.ortho = !Core::get().app_config->get_bool("use_perspective_camera"); }
+    if (Core::get().app_config) { std::lock_guard<std::mutex> l(m_cam_mutex); win().cam.ortho = !Core::get().app_config->get_bool("use_perspective_camera"); }
     Preview::get().gl_created();
 }
 
 void Viewport::resize(int w, int h)
 {
     std::lock_guard<std::mutex> l(m_cam_mutex);
-    m_cam.width = std::max(1, w);
-    m_cam.height = std::max(1, h);
+    win().cam.width = std::max(1, w);
+    win().cam.height = std::max(1, h);
     glViewport(0, 0, w, h);
     m_dirty = true;
 }
@@ -339,7 +418,7 @@ void Viewport::snapshot()
         for (const RenderVolume &r : bodies) scene.merge(r.bbox);
         {
             std::lock_guard<std::mutex> l(m_cam_mutex);
-            m_cam.scene = scene;
+            for (Window *w : windows()) w->cam.scene = scene;
         }
         std::lock_guard<std::mutex> l(m_scene_mutex);
         m_volumes          = std::move(bodies);
@@ -428,7 +507,7 @@ void Viewport::snapshot()
             scene.merge(pb);
         }
         std::lock_guard<std::mutex> l(m_cam_mutex);
-        m_cam.scene = scene;
+        for (Window *w : windows()) w->cam.scene = scene;
     }
     std::lock_guard<std::mutex> l(m_scene_mutex);
     m_volumes = std::move(out);
@@ -623,7 +702,7 @@ void Viewport::draw_imex_ghosts(const Eigen::Matrix4f &view, const Eigen::Matrix
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     for (size_t i = 0; i < m_imex.size(); ++i) {
-        if (m_focus_mode && !m_preview && int(i) != Plater::get().current_plate) continue;
+        if (m_focus_mode && !win().preview && int(i) != Plater::get().current_plate) continue;
         for (const ImexOverlay::Ghost &g : m_imex[i].ghosts) {
             const float col[4] = {g.color.r(), g.color.g(), g.color.b(), g.color.a()};
             draw_lit_mesh(g.mesh, g.xf.matrix().cast<float>(), col, view, proj);
@@ -847,7 +926,8 @@ void Viewport::draw_bed(const Eigen::Matrix4f &view, const Eigen::Matrix4f &proj
             Plater &p = Plater::get();
             // GLCanvas3D::bed_shape_changed: another bed is zoomed to on the next frame (camera.requires_zoom_to_bed)
             Pointfs new_shape = p.bed_shape();
-            if (!s_shape.empty() && new_shape != s_shape) m_zoom_to_bed = true;
+            if (!s_shape.empty() && new_shape != s_shape)
+                for (Window *w : windows()) w->zoom_to_bed = true;
             s_shape = std::move(new_shape);
             s_origins.clear();
             for (size_t i = 0; i < p.plates.size(); ++i) s_origins.push_back(p.plate_origin(int(i)));
@@ -885,7 +965,7 @@ void Viewport::draw_bed(const Eigen::Matrix4f &view, const Eigen::Matrix4f &proj
     m_plate_mask.clear();
     m_plates_box = BoundingBoxf3();
     for (size_t i = 0; i < origins.size(); ++i) {
-        if (m_focus_mode && !m_preview && int(i) != current) continue;
+        if (m_focus_mode && !win().preview && int(i) != current) continue;
         const Vec3d &o = origins[i];
         const Vec2d c = box.center();
         for (size_t k = 0; k < shape.size(); ++k) {
@@ -897,7 +977,7 @@ void Viewport::draw_bed(const Eigen::Matrix4f &view, const Eigen::Matrix4f &proj
         m_plates_box.merge(Vec3d(box.max.x() + o.x(), box.max.y() + o.y(), 0.));
     }
     for (size_t i = 0; i < origins.size(); ++i) {
-        if (m_focus_mode && !m_preview && int(i) != current) continue;   // GLCanvas3D::_hides_inactive_plates
+        if (m_focus_mode && !win().preview && int(i) != current) continue;   // GLCanvas3D::_hides_inactive_plates
         const Vec3d &o = origins[i];
         Eigen::Matrix4f t = Eigen::Matrix4f::Identity();
         t(0, 3) = float(o.x()); t(1, 3) = float(o.y());
@@ -1017,7 +1097,7 @@ void Viewport::draw_bed(const Eigen::Matrix4f &view, const Eigen::Matrix4f &proj
     // Bed3D::Axes::render: flat cylinders of 0.1 x the bed size from the origin (the current plate's in focus mode)
     if (m_show_axes) {
         const float len = 0.1f * float(std::max(box.size().x(), box.size().y()));
-        const Vec3d at = m_focus_mode && !m_preview && current < int(origins.size()) ? origins[current] : Vec3d::Zero();
+        const Vec3d at = m_focus_mode && !win().preview && current < int(origins.size()) ? origins[current] : Vec3d::Zero();
         static indexed_triangle_set cyl;
         static float cyl_len = 0;
         if (cyl_len != len) { cyl = its_make_cylinder(len / 75.f, len, 2. * PI / 16.); cyl_len = len; }
@@ -1056,11 +1136,11 @@ void Viewport::draw_shadows(const Eigen::Matrix4f &view, const Eigen::Matrix4f &
 {
     Realistic &rv = Realistic::get();
     rv.invalidate();
-    if (rv.shadow_mode(m_preview) == 0 || Plater::get().assemble_view) return;
+    if (rv.shadow_mode(win().preview) == 0 || Plater::get().assemble_view) return;
     BoundingBoxf3 casters;
     size_t key = 1;
     auto combine = [&key](size_t v) { key ^= v + 0x9e3779b9 + (key << 6) + (key >> 2); };
-    if (m_preview) {
+    if (win().preview) {
         if (!Preview::get().shadow_casters(casters, key)) return;
         rv.build_shadow_map(true, casters, m_plates_box, view, key,
                             [](const Eigen::Matrix4f &lv, const Eigen::Matrix4f &lp, const Vec3d &eye) { Preview::get().render_shadow_casters(lv, lp, eye); });
@@ -1194,7 +1274,7 @@ void Viewport::draw_volumes(const Eigen::Matrix4f &view, const Eigen::Matrix4f &
     // GLCanvas3D::_render_objects with Orca's "gouraud" shader (resources/shaders/ES/gouraud.*), "phong" in the
     // realistic view with Phong shading
     Realistic &rv = Realistic::get();
-    GLuint prog = rv.enabled(m_preview) && rv.phong() ? orca_program("phong") : 0;
+    GLuint prog = rv.enabled(win().preview) && rv.phong() ? orca_program("phong") : 0;
     if (!prog) prog = orca_program("gouraud");
     if (!prog) return;
     glUseProgram(prog);
@@ -1203,7 +1283,7 @@ void Viewport::draw_volumes(const Eigen::Matrix4f &view, const Eigen::Matrix4f &
     glUniformMatrix4fv(U("projection_matrix"), 1, GL_FALSE, proj.data());
     glUniform1f(U("z_far"), float(cam.distance * 4 + 2000));
     glUniform1f(U("z_near"), float(std::max(1.0, cam.distance * 0.01)));
-    rv.set_object_uniforms(prog, m_preview, view);
+    rv.set_object_uniforms(prog, win().preview, view);
     glUniform1i(U("is_outline"), 0);
     glUniform1i(U("use_environment_tex"), 0);
     glUniform3f(U("extruder_printable_heights"), 0.f, 0.f, 0.f);
@@ -1247,7 +1327,7 @@ void Viewport::draw_volumes(const Eigen::Matrix4f &view, const Eigen::Matrix4f &
                  r.bbox.max.y() >= m_current_plate_box.min.y() && r.bbox.min.y() <= m_current_plate_box.max.y());
     };
     // GUI_App::show_outline: the selected volumes get the silhouette pass (Prepare only)
-    const bool  outline   = m_show_outline && !m_preview;
+    const bool  outline   = m_show_outline && !win().preview;
     const GLint u_outline = U("is_outline");
     glUniform1i(U("depth_tex"), 5);   // primed off unit 0 every frame, as GLVolumeCollection::render does
     for (int pass = 0; pass < (xray ? 0 : 2); ++pass) {
@@ -1447,7 +1527,7 @@ void Viewport::draw_volumes(const Eigen::Matrix4f &view, const Eigen::Matrix4f &
 bool Viewport::draw()
 {
     if (!m_gl_ready) return false;
-    const bool zoom_to_bed = m_zoom_to_bed.exchange(false);
+    const bool zoom_to_bed = win().zoom_to_bed.exchange(false);
     m_bed_stale = false;
     if (zoom_to_bed) zoom_to("plate");
     snapshot();
@@ -1456,15 +1536,15 @@ bool Viewport::draw()
     const bool dark = dark_mode();
     // DEFAULT_BG_LIGHT_COLOR / _DARK (GLCanvas3D.cpp)
     if (dark) glClearColor(0.329f, 0.329f, 0.353f, 1.f); else glClearColor(0.906f, 0.906f, 0.906f, 1.f);
-    Realistic::get().begin_scene(m_preview, cam.width, cam.height);   // _render_ssao_pass reads the scene back
+    Realistic::get().begin_scene(win().preview, cam.width, cam.height);   // _render_ssao_pass reads the scene back
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     double far_z = cam.distance * 4 + 2000;
     Eigen::Matrix4f view = cam.view().cast<float>(), proj = cam.projection(std::max(1.0, cam.distance * 0.01), far_z).cast<float>();
     Eigen::Matrix4f vp = proj * view;
     glEnable(GL_DEPTH_TEST);
-    if (m_preview) Preview::get().update();
+    if (win().preview) Preview::get().update();
     update_clipping_plane();
-    if (m_preview) {   // before the shadow pass, so the cut away part casts no shadow
+    if (win().preview) {   // before the shadow pass, so the cut away part casts no shadow
         Vec3d n;
         double d;
         const bool on = clipping_plane(n, d);
@@ -1474,7 +1554,7 @@ bool Viewport::draw()
     draw_bed(view, proj);
     draw_shadows(view, proj);
     bool animate = false;
-    if (m_preview) {
+    if (win().preview) {
         animate = Preview::get().render(view, proj);
         draw_tool_markers(view, proj);
     }
@@ -1484,14 +1564,14 @@ bool Viewport::draw()
         animate |= LayersEditing::get().tick();   // the layer editing timer while the bar is held
     }
     Realistic::get().end_scene(view, proj, float(far_z));
-    CenterOfMass::get().render(cam, m_preview);   // GLCanvas3D::CenterOfMass::render, over the scene
+    CenterOfMass::get().render(cam, win().preview);   // GLCanvas3D::CenterOfMass::render, over the scene
     // GLCanvas3D::_render_overlays: the 3D navigator and the center of mass details (ImGui)
     {
         Camera c = cam;
         bool   ortho = false, persp = false;
         const bool overlay_more = ImGuiOverlay::get().frame(cam.width, cam.height, Gizmos::get().ui_scale(), [&] {
             if (m_show_navigator) animate |= navigator_content(c, dark, Gizmos::get().ui_scale(), ortho, persp);
-            CenterOfMass::get().render_details(c, m_preview);
+            CenterOfMass::get().render_details(c, win().preview);
             if (Plater::get().assemble_view) render_assemble_overlay(c, dark);
             selection_rectangle_content(cam.width, cam.height);
         });
@@ -1499,9 +1579,9 @@ bool Viewport::draw()
         assemble_note_frame(overlay_more);   // logs the frame requests after a touch in the Assembly view
         if (c.azimuth != cam.azimuth || c.elevation != cam.elevation || c.roll != cam.roll || ortho || persp) {
             std::lock_guard<std::mutex> l(m_cam_mutex);
-            m_cam.azimuth   = c.azimuth;
-            m_cam.elevation = c.elevation;
-            m_cam.roll      = c.roll;
+            win().cam.azimuth   = c.azimuth;
+            win().cam.elevation = c.elevation;
+            win().cam.roll      = c.roll;
             if (ortho) auto_type(true);
             else if (persp) auto_type(false);
             animate = true;   // the scene follows the new camera next frame
@@ -1509,18 +1589,21 @@ bool Viewport::draw()
     }
     purge_meshes();
     m_dirty = false;
-    return animate || benchmark || zoom_to_bed || m_zoom_to_bed || m_bed_stale;
+    return animate || benchmark || zoom_to_bed || win().zoom_to_bed || m_bed_stale;
 }
 
 // Plater::priv::set_current_panel(assemble_view): the Assembly view keeps its own camera; the first visit zooms to the volumes
 void Viewport::follow_plate(int plate)
 {
     Plater &p = Plater::get();
-    if (!m_focus_mode || m_preview || p.assemble_view || plate < 0 || plate >= int(p.plates.size())) return;
+    if (!m_focus_mode || p.assemble_view || plate < 0 || plate >= int(p.plates.size())) return;
     const Vec3d c = p.plate_box(plate).center();
     std::lock_guard<std::mutex> l(m_cam_mutex);
-    m_cam.target.x() = c.x();
-    m_cam.target.y() = c.y();
+    for (Window *w : windows()) {
+        if (w->preview) continue;
+        w->cam.target.x() = c.x();
+        w->cam.target.y() = c.y();
+    }
     m_dirty = true;
 }
 
@@ -1530,9 +1613,11 @@ void Viewport::set_assemble(bool on)
     if (p.assemble_view == on) return;
     {
         std::lock_guard<std::mutex> l(m_cam_mutex);
-        std::swap(m_cam_saved, m_cam);
-        m_cam.width = m_cam_saved.width;
-        m_cam.height = m_cam_saved.height;
+        for (Window *w : windows()) {
+            std::swap(w->cam_saved, w->cam);
+            w->cam.width  = w->cam_saved.width;
+            w->cam.height = w->cam_saved.height;
+        }
     }
     p.assemble_view = on;
     if (!on) p.explosion_ratio = 1.f;   // GLCanvas3D::_render_assemble_control resets it outside the view
@@ -1540,7 +1625,10 @@ void Viewport::set_assemble(bool on)
     snapshot();
     if (on && m_assemble_first) {
         m_assemble_first = false;
-        zoom_to("all");
+        for (Window *w : windows()) {
+            Use use(w);
+            zoom_to("all");
+        }
     }
     m_dirty = true;
 }
@@ -1572,7 +1660,7 @@ BoundingBoxf3 Viewport::selection_box()
 
 bool Viewport::center_of_mass_tap(double x, double y)
 {
-    const bool hit = CenterOfMass::get().tap(camera(), x, y, m_preview);
+    const bool hit = CenterOfMass::get().tap(camera(), x, y, win().preview);
     m_dirty = true;
     return hit;
 }
@@ -1586,7 +1674,7 @@ bool Viewport::navigator_touch(float x, float y, int action)
     int h;
     {
         std::lock_guard<std::mutex> l(m_cam_mutex);
-        h = m_cam.height;
+        h = win().cam.height;
     }
     const bool claim = m_show_navigator && action == 0 && navigator_hit(x, y, h, Gizmos::get().ui_scale());
     const bool taken = ImGuiOverlay::get().touch(x, y, action, claim);
@@ -1601,9 +1689,9 @@ bool Viewport::navigator_touch(float x, float y, int action)
 // Camera::set_type: saved as use_perspective_camera; a type the user picked holds until an automatic ortho switch
 void Viewport::set_type(bool ortho)
 {
-    if (m_cam.ortho != ortho) {
-        m_cam.ortho = ortho;
-        m_prevent_auto_type = true;
+    if (win().cam.ortho != ortho) {
+        win().cam.ortho = ortho;
+        win().prevent_auto_type = true;
         if (Core::get().app_config) Core::get().app_config->set_bool("use_perspective_camera", !ortho);
     }
 }
@@ -1613,13 +1701,13 @@ void Viewport::auto_type(bool ortho)
 {
     if (!m_auto_perspective) return;
     if (!ortho) {
-        if (!m_prevent_auto_type) {
+        if (!win().prevent_auto_type) {
             set_type(false);
-            m_prevent_auto_type = false;
+            win().prevent_auto_type = false;
         }
     } else {
         set_type(true);
-        m_prevent_auto_type = false;
+        win().prevent_auto_type = false;
     }
 }
 
@@ -1632,25 +1720,25 @@ void Viewport::orbit(double dx, double dy)
         // view's own axes (no elevation limit, the view may roll)
         const Vec3d axis(dy, dx, 0.);
         if (axis.norm() > 1e-9)
-            m_cam.set_rotation(Eigen::AngleAxisd(rad(axis.norm() * 0.3), axis.normalized()) * m_cam.view().block<3, 3>(0, 0));
+            win().cam.set_rotation(Eigen::AngleAxisd(rad(axis.norm() * 0.3), axis.normalized()) * win().cam.view().block<3, 3>(0, 0));
         m_dirty = true;
         return;
     }
-    m_cam.roll = 0;   // Camera::recover_from_free_camera: the right vector back parallel to the bed
-    m_cam.azimuth -= dx * 0.3;
-    m_cam.elevation = std::clamp(m_cam.elevation + dy * 0.3, -89.9, 89.9);
+    win().cam.roll = 0;   // Camera::recover_from_free_camera: the right vector back parallel to the bed
+    win().cam.azimuth -= dx * 0.3;
+    win().cam.elevation = std::clamp(win().cam.elevation + dy * 0.3, -89.9, 89.9);
     m_dirty = true;
 }
 
 void Viewport::pan(double dx, double dy)
 {
     std::lock_guard<std::mutex> l(m_cam_mutex);
-    if (!m_free_camera) m_cam.roll = 0;   // GLCanvas3D::on_mouse pan: Camera::recover_from_free_camera
+    if (!m_free_camera) win().cam.roll = 0;   // GLCanvas3D::on_mouse pan: Camera::recover_from_free_camera
     // world units per pixel at the target distance
-    double k = 2 * m_cam.distance * std::tan(rad(m_cam.fov) / 2) / m_cam.height;
-    Eigen::Matrix4d v = m_cam.view();
+    double k = 2 * win().cam.distance * std::tan(rad(win().cam.fov) / 2) / win().cam.height;
+    Eigen::Matrix4d v = win().cam.view();
     Vec3d right = v.block<1, 3>(0, 0).transpose(), up = v.block<1, 3>(1, 0).transpose();
-    m_cam.target += (-dx * right + dy * up) * k;
+    win().cam.target += (-dx * right + dy * up) * k;
     m_dirty = true;
 }
 
@@ -1667,16 +1755,16 @@ bool Viewport::reveal_selection(double top, double bottom, double share)
     double dx = 0, dy = 0;
     {
         std::lock_guard<std::mutex> l(m_cam_mutex);
-        if (m_cam.width < 1 || m_cam.height < 1) return false;
+        if (win().cam.width < 1 || win().cam.height < 1) return false;
         auto extent = [&](Vec2d &lo, Vec2d &hi) {
-            const Eigen::Matrix4d vp = m_cam.projection(std::max(1.0, m_cam.distance * 0.01), m_cam.distance * 4 + 2000) * m_cam.view();
+            const Eigen::Matrix4d vp = win().cam.projection(std::max(1.0, win().cam.distance * 0.01), win().cam.distance * 4 + 2000) * win().cam.view();
             lo = Vec2d(1e9, 1e9);
             hi = -lo;
             for (int i = 0; i < 8; ++i) {
                 const Eigen::Vector4d c = vp * Eigen::Vector4d(i & 1 ? box.max.x() : box.min.x(), i & 2 ? box.max.y() : box.min.y(),
                                                                i & 4 ? box.max.z() : box.min.z(), 1.0);
                 if (c.w() <= 0) return false;
-                const Vec2d p((c.x() / c.w() * 0.5 + 0.5) * m_cam.width, (0.5 - c.y() / c.w() * 0.5) * m_cam.height);
+                const Vec2d p((c.x() / c.w() * 0.5 + 0.5) * win().cam.width, (0.5 - c.y() / c.w() * 0.5) * win().cam.height);
                 lo = lo.cwiseMin(p);
                 hi = hi.cwiseMax(p);
             }
@@ -1684,14 +1772,14 @@ bool Viewport::reveal_selection(double top, double bottom, double share)
         };
         Vec2d lo, hi;
         if (!extent(lo, hi)) return false;
-        if (lo.y() >= top && hi.y() <= bottom && hi.x() > 0 && lo.x() < m_cam.width) return false;
-        const double larger = std::max((hi.y() - lo.y()) / (bottom - top), (hi.x() - lo.x()) / m_cam.width) / 0.9;
+        if (lo.y() >= top && hi.y() <= bottom && hi.x() > 0 && lo.x() < win().cam.width) return false;
+        const double larger = std::max((hi.y() - lo.y()) / (bottom - top), (hi.x() - lo.x()) / win().cam.width) / 0.9;
         if (larger > 1) {
-            m_cam.distance *= 1 + (larger - 1) * share;
+            win().cam.distance *= 1 + (larger - 1) * share;
             if (!extent(lo, hi)) return false;
         }
         dy = ((top + bottom) - (lo.y() + hi.y())) / 2;
-        if (hi.x() > m_cam.width || lo.x() < 0) dx = (m_cam.width - (lo.x() + hi.x())) / 2;
+        if (hi.x() > win().cam.width || lo.x() < 0) dx = (win().cam.width - (lo.x() + hi.x())) / 2;
     }
     pan(dx * share, dy * share);
     return true;
@@ -1701,17 +1789,17 @@ void Viewport::zoom(double factor, double px, double py)
 {
     std::lock_guard<std::mutex> l(m_cam_mutex);
     // the zoom keys (Camera::update_zoom): toward the centre of the view
-    if (px < 0) { px = m_cam.width / 2.0; py = m_cam.height / 2.0; }
+    if (px < 0) { px = win().cam.width / 2.0; py = win().cam.height / 2.0; }
     // zoom toward the fingers: keep the point under them fixed on the plane through the target
     Vec3d o, d;
-    m_cam.ray(px, py, o, d);
-    Vec3d n = (m_cam.eye() - m_cam.target).normalized();
-    double t = (m_cam.target - o).dot(n) / d.dot(n);
+    win().cam.ray(px, py, o, d);
+    Vec3d n = (win().cam.eye() - win().cam.target).normalized();
+    double t = (win().cam.target - o).dot(n) / d.dot(n);
     Vec3d before = o + t * d;
-    double newd = std::clamp(m_cam.distance / factor, 5.0, 20000.0);
-    double real = m_cam.distance / newd;
-    m_cam.distance = newd;
-    m_cam.target = before + (m_cam.target - before) / real;
+    double newd = std::clamp(win().cam.distance / factor, 5.0, 20000.0);
+    double real = win().cam.distance / newd;
+    win().cam.distance = newd;
+    win().cam.target = before + (win().cam.target - before) / real;
     m_dirty = true;
 }
 
@@ -1806,7 +1894,7 @@ nlohmann::json Viewport::pick(double px, double py, bool wait)
     Camera cam = camera();
     Vec3d o, d;
     cam.ray(px, py, o, d);
-    if (!m_preview) {   // round 6: the open Move / Rotate / Scale gizmo's grabbers, drawn over everything (OrcaCore.h: kind "gizmo")
+    if (!win().preview) {   // round 6: the open Move / Rotate / Scale gizmo's grabbers, drawn over everything (OrcaCore.h: kind "gizmo")
         std::vector<RenderVolume> vols;
         unsigned revision;
         {
@@ -1827,7 +1915,7 @@ nlohmann::json Viewport::pick(double px, double py, bool wait)
                 Plater &p = Plater::get();
                 BoundingBoxf bed = p.bed_box();
                 for (size_t i = 0; i < p.plates.size(); ++i) {
-                    if (m_focus_mode && !m_preview && int(i) != p.current_plate) continue;   // focus mode: only the current bed
+                    if (m_focus_mode && !win().preview && int(i) != p.current_plate) continue;   // focus mode: only the current bed
                     Vec3d po = p.plate_origin(int(i));
                     const bool dual = m_plate_grouping;
                     for (int k = 0; k <= PLATE_ICON_GROUPING; ++k) {
@@ -1862,7 +1950,7 @@ nlohmann::json Viewport::pick(double px, double py, bool wait)
     if (!plane.is_null()) { m_dirty = true; return {{"hit", false}, {"flatten", plane}}; }
     // GLCanvas3D::_picking_pass_imex_ghosts: the ghosts of the current plate, first box hit wins, over the volumes
     // (a tap on one shows its tooltip and, on a head with several lanes, the filament picker)
-    if (!m_preview) {
+    if (!win().preview) {
         std::lock_guard<std::mutex> il(m_imex_mutex);
         const int plate = Plater::get().current_plate;
         if (plate >= 0 && plate < int(m_imex.size()))
@@ -1875,7 +1963,7 @@ nlohmann::json Viewport::pick(double px, double py, bool wait)
         std::lock_guard<std::mutex> l(m_scene_mutex);
         vols = m_volumes;
     }
-    if (!m_preview) hide_for_tool(vols);
+    if (!win().preview) hide_for_tool(vols);
     double best = 1e30;
     const RenderVolume *hit = nullptr;
     Vec3d hit_point;
@@ -1883,7 +1971,7 @@ nlohmann::json Viewport::pick(double px, double py, bool wait)
     double cut_d;
     const bool cut_on = clipping_plane(cut_n, cut_d);   // get_raycaster_clipping_plane: the cut away part is not hit
     // focus mode (_update_inactive_plates_visibility): the objects it hides have no active raycaster
-    const bool focus = m_focus_mode && !m_preview;
+    const bool focus = m_focus_mode && !win().preview;
     const BoundingBoxf3 focus_box = m_current_plate_box;
     for (const RenderVolume &r : vols) {
         if (focus && !r.selected && !r.wipe_tower &&
@@ -1908,7 +1996,7 @@ nlohmann::json Viewport::pick(double px, double py, bool wait)
     }
     // the Cut gizmo's plane raycaster: nearer than the object under it, a tap on it flips the plane (OrcaCore.h: kind
     // "cut_plane"; GLGizmoCut3D::on_mouse LeftUp without a drag)
-    if (!m_preview) {
+    if (!win().preview) {
         double tp;
         if (Gizmos::get().cut_plane_hit(o, d, tp) && tp < best) return {{"hit", false}, {"kind", "cut_plane"}};
     }
@@ -2112,15 +2200,15 @@ void Viewport::set_view(const std::string &name)
 {
     std::lock_guard<std::mutex> l(m_cam_mutex);
     // Camera::select_view (look_at with Z up: no roll)
-    if (name != "ortho" && name != "perspective") m_cam.roll = 0;
-    if (name == "iso") { m_cam.azimuth = -45; m_cam.elevation = 45; auto_type(false); }          // set_default_orientation
-    else if (name == "topfront") { m_cam.azimuth = 0; m_cam.elevation = 45; auto_type(false); }
-    else if (name == "top") { m_cam.azimuth = 0; m_cam.elevation = 89.9; auto_type(true); }
-    else if (name == "bottom") { m_cam.azimuth = 0; m_cam.elevation = -89.9; auto_type(true); }
-    else if (name == "front") { m_cam.azimuth = 0; m_cam.elevation = 0; auto_type(true); }
-    else if (name == "rear") { m_cam.azimuth = 180; m_cam.elevation = 0; auto_type(true); }
-    else if (name == "left") { m_cam.azimuth = -90; m_cam.elevation = 0; auto_type(true); }
-    else if (name == "right") { m_cam.azimuth = 90; m_cam.elevation = 0; auto_type(true); }
+    if (name != "ortho" && name != "perspective") win().cam.roll = 0;
+    if (name == "iso") { win().cam.azimuth = -45; win().cam.elevation = 45; auto_type(false); }          // set_default_orientation
+    else if (name == "topfront") { win().cam.azimuth = 0; win().cam.elevation = 45; auto_type(false); }
+    else if (name == "top") { win().cam.azimuth = 0; win().cam.elevation = 89.9; auto_type(true); }
+    else if (name == "bottom") { win().cam.azimuth = 0; win().cam.elevation = -89.9; auto_type(true); }
+    else if (name == "front") { win().cam.azimuth = 0; win().cam.elevation = 0; auto_type(true); }
+    else if (name == "rear") { win().cam.azimuth = 180; win().cam.elevation = 0; auto_type(true); }
+    else if (name == "left") { win().cam.azimuth = -90; win().cam.elevation = 0; auto_type(true); }
+    else if (name == "right") { win().cam.azimuth = 90; win().cam.elevation = 0; auto_type(true); }
     else if (name == "ortho" || name == "perspective") set_type(name == "ortho");   // the user's choice
     m_dirty = true;
 }
@@ -2135,10 +2223,10 @@ bool Viewport::zoom_to(const std::string &what, bool wait)
         BoundingBoxf3 plate = p.plate_box(cad_view::open() ? 0 : p.current_plate);
         plate.max.z() = std::min(plate.max.z(), 10.);   // the bed, not the printable height (as "plate" fits it)
         std::lock_guard<std::mutex> l(m_cam_mutex);
-        m_cam.target = plate.center();
-        m_cam.azimuth = 0;     // Camera::select_view("topfront")
-        m_cam.elevation = 45;
-        m_cam.roll = 0;
+        win().cam.target = plate.center();
+        win().cam.azimuth = 0;     // Camera::select_view("topfront")
+        win().cam.elevation = 45;
+        win().cam.roll = 0;
         auto_type(false);
         m_dirty = true;
         return true;
@@ -2158,9 +2246,9 @@ bool Viewport::zoom_to(const std::string &what, bool wait)
         box.max.z() = std::min(box.max.z(), 10.);
     }
     std::lock_guard<std::mutex> l(m_cam_mutex);
-    m_cam.target = box.center();
+    win().cam.target = box.center();
     double r = box.radius();
-    m_cam.distance = std::max(10.0, r / std::sin(rad(m_cam.fov) / 2) * (m_cam.width < m_cam.height ? double(m_cam.height) / m_cam.width : 1.0) * 1.05);
+    win().cam.distance = std::max(10.0, r / std::sin(rad(win().cam.fov) / 2) * (win().cam.width < win().cam.height ? double(win().cam.height) / win().cam.width : 1.0) * 1.05);
     m_dirty = true;
     return true;
 }
@@ -2171,7 +2259,7 @@ std::vector<Viewport::ObjectLabel> Viewport::object_labels(const Camera &cam)
     // GLCanvas3D::Labels::render: the name of each instance on the current plate at its box centre, "(n)" when the
     // object has several; unselected first, then by eye depth (not while a gizmo or painting runs)
     std::vector<ObjectLabel> out;
-    if (!m_show_labels || m_preview || !Gizmos::get().active().empty() || Painter::get().active()) return out;
+    if (!m_show_labels || win().preview || !Gizmos::get().active().empty() || Painter::get().active()) return out;
     Plater &p = Plater::get();
     if (p.current_plate < 0 || p.current_plate >= int(p.plates.size())) return out;
     const Eigen::Matrix4d vp = cam.projection(std::max(1.0, cam.distance * 0.01), cam.distance * 4 + 2000) * cam.view();
@@ -2264,10 +2352,10 @@ void Viewport::set_pressed_icon(int plate, int icon) { m_pressed_icon = {plate, 
 
 void Viewport::set_preview(bool on, bool preview_shown)
 {
-    m_preview = on;
+    win().preview       = on;
+    win().preview_shown = preview_shown;
     m_dirty = true;
-    // T34: Plater::priv's preview state for the auto re-slice (schedule_auto_reslice_if_needed only while the Preview shows)
-    set_auto_reslice_preview_shown(preview_shown);
+    update_preview_shown();
 }
 
 } // namespace orca

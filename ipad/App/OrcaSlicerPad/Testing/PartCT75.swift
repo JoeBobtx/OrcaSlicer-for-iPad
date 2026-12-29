@@ -97,7 +97,7 @@ extension ScriptedFlow {
         // The squeeze: the object's menu at the tip.
         canvas.setView("top"); await settle(900)
         router.pencil(.showContextualPalette, at: c)
-        let button = router.pencilMenuButton
+        let button = router.menuButton
         let up = await wait(3) { button?.shown == true }
         await settle(900)
         await screen("t75-squeeze")

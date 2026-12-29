@@ -59,6 +59,7 @@ extension AppModel {
             paths.append(copy.path); names.append(url.lastPathComponent)
         }
         guard !paths.isEmpty else { return false }
+        let before = objects.reduce(0) { $0 + $1.parts.count }
         guard let r = await run("object.load_part", ["paths": paths, "type": type, "names": names]) else {
             _ = await run(Cmd.projectState)
             return false
@@ -70,6 +71,7 @@ extension AppModel {
             let heading = JSON.string(r, "error_heading")
             alert = AlertInfo(title: JSON.string(r, "error_title", "Error"), message: heading.isEmpty ? err : heading + "\n" + err)
         }
+        if objects.reduce(0, { $0 + $1.parts.count }) > before { objectsRequest.send() }   // the new part's row (D55)
         return true
     }
 }

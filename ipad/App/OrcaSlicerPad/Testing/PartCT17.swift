@@ -20,6 +20,7 @@ extension ScriptedFlow {
         }
         vc.win.gizmo = nil
         vc.win.tab = .prepare
+        vc.win.processObjectsMode = false
         await store.load(.print)
         func frame(_ id: String) -> CGRect? { vc.view.window.flatMap { FlowTargets.shared.frame(id, in: $0) } }
 
@@ -49,8 +50,8 @@ extension ScriptedFlow {
             if !exp.isEmpty, !adv.isEmpty { store.setMode(m0 == "develop" ? "expert" : m0) }
             // the header's controls stay inside the column (they ran 16 pt out of it on both sides)
             let col = FlowTargets.shared.frame("process-header-icon", in: vc.view), sw = FlowTargets.shared.frame("settings-mode-switch", in: vc.view)
-            let fits = (col?.minX ?? -1) >= 8 && (sw?.maxX ?? .infinity) <= DensityModel.shared.current.sidebarWidth - 8
-            notes.append("header from \(Int(col?.minX ?? -1)) to \(Int(sw?.maxX ?? -1)) of \(Int(DensityModel.shared.current.sidebarWidth)) pt")
+            let fits = (col?.minX ?? -1) >= 8 && (sw?.maxX ?? .infinity) <= vc.sidebarWidth - 8
+            notes.append("header from \(Int(col?.minX ?? -1)) to \(Int(sw?.maxX ?? -1)) of \(Int(vc.sidebarWidth)) pt")
             check("t17-mode", fits && !simple.isEmpty && !adv.isEmpty && !exp.isEmpty && s0 && cycled && a1 && e2 && saved && s3
                   && sent.suffix(3) == ["advanced", "expert", "simple"], notes.joined(separator: "; "))
         }

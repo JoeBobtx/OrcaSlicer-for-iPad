@@ -20,7 +20,7 @@ The M4 11-inch screen is 1210×834 pt in landscape and 834×1210 in portrait. St
 |---|---|---|---|
 | Top bar: tabs Home · Prepare · Preview · Device · Project | As on the Mac | As on the Mac; Home folds into the app menu | Segmented control: Prepare · Preview · Device, plus "…" |
 | Top-right: **Slice plate** ▾ (Slice all) and **Print plate** ▾ (Print all · Export G-code file · Send · Export plate sliced file) | As on the Mac | As on the Mac | Slice button + one menu button; never hidden |
-| Left sidebar: Printer (preset, nozzle, plate type) · Filament (slots) · Process (presets, Global/Objects, settings tabs) | Pinned, ~340 pt | Slides over the canvas (sidebar toggle; View menu item with the same shortcut) | A sheet with the same sections in the same order |
+| Left sidebar: Printer (preset, nozzle, plate type) · Filament (slots) · Process (presets, Global/Objects, settings tabs) | Pinned, 320 pt (300 pt at Mac density), adjustable | Slides over the canvas (sidebar toggle; View menu item with the same shortcut) | A sheet with the same sections in the same order |
 | Canvas toolbar: add · add plate · orient · arrange · more/fewer instances · split to objects/parts · variable layer height · assembly view | Full | Primary items, the rest in "More" (same order) | A single "Tools" palette |
 | Gizmo bar: move · rotate · scale · lay on face · cut · boolean · support/seam/fuzzy-skin/colour painting · texture · text · SVG · measure · assembly · simplify · brim ears | Full, in the Mac's position (check against the reference captures) | Full | One tool button that opens a palette; the active gizmo's panel becomes a bottom sheet |
 | Gizmo option panels (ImGui on the Mac) | Floating panel near the gizmo (SwiftUI) | Same | Bottom sheet |
@@ -45,7 +45,7 @@ The Mac app only knows landscape-shaped windows; the iPad must also feel right i
 ### Apple's techniques to use for dynamic resizing
 1. **Lay out from the window's size, never from orientation or device.** Use `UIWindowScene.effectiveGeometry` and size classes. A rotation is just a size change. Never use `UIScreen.main`, which Apple's iPadOS 26/27 guidance says to drop. Display Zoom ("More Space") and external monitors then just work.
 2. **`UISplitViewController` (column style) for sidebar + canvas.**
-   - Its behaviour fits the tiers: `.tile` when wide, `.overlay` in portrait or medium, collapsing to a single column when compact. `preferredPrimaryColumnWidth` sets ~340 pt.
+   - Its behaviour fits the tiers: `.tile` when wide, `.overlay` in portrait or medium, collapsing to a single column when compact. The column widths (minimum, preferred, maximum) are all set to the sidebar's current width; the user changes it with `SidebarResizeHandle` on its trailing edge (drag, or double tap for the standard width).
    - It animates rotation and resizing natively and gives the standard sidebar toggle.
    - Migrate the current hand-made constraint layout to it.
 3. **Desktop-class toolbar: `UINavigationItem.style = .editor` with `centerItemGroups`.**
@@ -67,7 +67,7 @@ The controls in the first screenshots were a bit large. Measured there in Touch 
 - sidebar rows ~47 pt;
 - pickers ~45 pt;
 - toolbar buttons ~45 pt;
-- sidebar ~340 pt wide.
+- sidebar 320 pt wide until the user drags its edge.
 
 The rule from now on: **draw controls smaller, keep the touch target at Apple's 44 pt minimum by enlarging the invisible hit area.**
 
@@ -76,7 +76,7 @@ The rule from now on: **draw controls smaller, keep the touch target at Apple's 
 | Visible rows, pickers, toolbar buttons | **34–36 pt** | **26–28 pt** |
 | Hit area | ≥ 44 pt (invisible padding) | = visible size (a pointer is precise) |
 | Toolbar icon glyph | 20–22 pt | 18 pt |
-| Sidebar width | ~320 pt | ~300 pt |
+| Sidebar width (until the user drags its edge: 280 pt to half the window, 560 pt at most) | 320 pt | 300 pt |
 | Sidebar text | 15 pt labels, 13 pt secondary | 13 pt, like the desktop |
 | Top bar height (below the window controls) | ~48 pt | ~40 pt |
 

@@ -160,6 +160,7 @@ extension ScriptedFlow {
                   + "deleted again \(app.plateCount == plates0); plate \(current0 + 1) current again \(app.currentPlate == current0)")
         }
 
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         await screen("partc-plate-rows")   // the object list's plate rows (Plate 1, Plate 2, Outside)
 
         if want("move-align") {

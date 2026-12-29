@@ -81,6 +81,7 @@ extension ScriptedFlow {
         }
 
         vc.win.sidebarShown = true   // a medium window folds it away when its shape changes
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         canvas.setView("iso"); canvas.zoom(to: "plate"); await settle(600)
         app.deselectAll(); _ = await wait(3) { !app.hasSelection && app.listSelection.isEmpty }
         let n0 = app.objects.count

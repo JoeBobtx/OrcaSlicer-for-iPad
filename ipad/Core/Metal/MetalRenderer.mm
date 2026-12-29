@@ -257,6 +257,7 @@ struct MetalRenderer::Impl
     int                 seg_plate = -1;
     simd_float4x4       last_view_projection = matrix_identity_float4x4;
     size_t              segment_count = 0;
+    bool                drew_preview = false;        // the last frame was the Preview's
     size_t              path_signature = 0;
     // libvgcode's options: the marks of seams, retractions, filament changes, pauses... drawn after the segments
     id<MTLRenderPipelineState> option_pso = nil;
@@ -1266,7 +1267,7 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
 {
     Viewport &vp = Viewport::get();
     // round 5b: the main thread never waits for the engine lock; while another thread holds it the zoom waits a frame
-    if (vp.m_zoom_to_bed.exchange(false) && !vp.zoom_to("plate", false)) vp.m_zoom_to_bed = true;
+    if (vp.win().zoom_to_bed.exchange(false) && !vp.zoom_to("plate", false)) vp.win().zoom_to_bed = true;
     vp.snapshot();
     const bool cad = vp.m_cad_revision != 0;   // T72: the Design view, with its own bed and none of the plates' tools
     // T43 Benchmark 3D Scene (SceneBenchmarkDialog::on_idle): this frame's camera or layers, and the last frame's times
@@ -1296,7 +1297,7 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
     last_view_projection = fu->view_projection;
 
     update_bed();
-    const bool preview = vp.m_preview;
+    const bool preview = drew_preview = vp.win().preview;
     if (preview) update_paths();
     // the realistic view (Realistic.hpp): static shadows also light the objects from their light (_static_light_dir_eye)
     Realistic &rv = Realistic::get();
@@ -1364,7 +1365,7 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
     // round 6 (GLES Viewport::draw_bed): the printer's bed model when it has one, else the flat bed; then its texture
     const BoundingBoxf bbox(bed_shape.size() >= 3 ? BoundingBoxf(bed_shape) : BoundingBoxf());
     const bool focus = vp.m_focus_mode && !preview;   // GLCanvas3D::_hides_inactive_plates
-    const int hover_icon = vp.m_hover_icon.load();     // IP.4: the plate icon under a hovering pointer (plate * 16 + icon)
+    const int hover_icon = vp.win().hover_icon.load();     // IP.4: the plate icon under a hovering pointer (plate * 16 + icon)
     // _render_bed / _render_platelist(bottom = !camera.is_looking_downward()): seen from below, Bed3D draws no model or
     // background and PartPlate no background, logo or exclusions, so the bed is see-through (the grid stays)
     const bool bottom = (Vec3d(cam.target) - cam.eye()).z() >= 0.;
@@ -2102,9 +2103,9 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
         assemble_note_frame(overlay_more);   // Assemble.cpp: logs the frame requests after a touch in the Assembly view
         if (c.azimuth != cam.azimuth || c.elevation != cam.elevation || c.roll != cam.roll || ortho || persp) {
             std::lock_guard<std::mutex> l(vp.m_cam_mutex);
-            vp.m_cam.azimuth = c.azimuth;
-            vp.m_cam.elevation = c.elevation;
-            vp.m_cam.roll = c.roll;
+            vp.win().cam.azimuth = c.azimuth;
+            vp.win().cam.elevation = c.elevation;
+            vp.win().cam.roll = c.roll;
             if (ortho) vp.auto_type(true);
             else if (persp) vp.auto_type(false);
             overlay_more = true;   // the scene follows the new camera next frame
@@ -2113,7 +2114,7 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
     [enc endEncoding];
     // another frame when the engine held the lock (the scene or bed could not be read) or a result is loading
     if (!preview && LayersEditing::get().tick()) overlay_more = true;   // T63: a held touch keeps changing the layers
-    more = overlay_more || (culled && path_unsettled) || vp.m_bed_stale || vp.m_zoom_to_bed.load() || Plater::get().revision.load() != vp.m_revision.load() ||
+    more = overlay_more || (culled && path_unsettled) || vp.m_bed_stale || vp.win().zoom_to_bed.load() || Plater::get().revision.load() != vp.m_revision.load() ||
            (cad_view::open() ? cad_view::revision() : 0) != vp.m_cad_revision.load() || (preview && Preview::get().pending());
     return more || benchmark;
 }
@@ -2387,7 +2388,7 @@ void MetalRenderer::attach(CAMetalLayer *layer, id<MTLDevice> device)
     layer.framebufferOnly = YES;
     layer.maximumDrawableCount = 3;
     Preview::get().ensure_viewer();
-    Viewport::get().m_zoom_to_bed = true;
+    Viewport::get().win().zoom_to_bed = true;
 }
 
 void MetalRenderer::resize(int w, int h)
@@ -2563,6 +2564,7 @@ double MetalRenderer::last_wait_ms() const { return d->wait_ms; }
 bool MetalRenderer::last_more() const { return d->last_more; }
 double MetalRenderer::last_gpu_ms() const { return d->gpu_ms; }
 size_t MetalRenderer::last_segments() const { return d->segment_count; }
+bool MetalRenderer::last_preview() const { return d->drew_preview; }
 size_t MetalRenderer::last_options() const { return d->option_count; }
 size_t MetalRenderer::last_fresh_segments() const { return d->path_listed ? *(const uint32_t *) d->path_fresh_count.contents : 0; }
 

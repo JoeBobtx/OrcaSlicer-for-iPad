@@ -2,6 +2,7 @@
 #pragma once
 #include "ImexPlate.hpp"
 #include <atomic>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -82,6 +83,45 @@ class Viewport
     friend class MetalRenderer;   // iOS: Core/Metal draws what draw() drew with GL
 public:
     static Viewport &get();
+    Viewport();
+
+    // File > New Window: several canvases show the one project. What a window keeps for itself is here (its tab, camera and
+    // size); the scene, the plates and the open tool are the project's and shared.
+    struct Window
+    {
+        Camera             cam;                         // under m_cam_mutex
+        Camera             cam_saved;                   // the other view's camera (Assembly view <-> 3D view), under m_cam_mutex
+        bool               prevent_auto_type{false};    // Camera::m_prevent_auto_type, under m_cam_mutex
+        std::atomic<bool>  preview{false};              // draws the toolpaths
+        std::atomic<bool>  preview_shown{false};        // its Preview tab shows
+        std::atomic<bool>  zoom_to_bed{false};          // the bed's shape changed: the next frame zooms to it
+        std::atomic<float> inset[4]{{0.f}, {0.f}, {0.f}, {0.f}};
+        std::atomic<float> points_k{1.f};
+        std::atomic<float> ui_scale{1.f};               // Gizmos::ui_scale: the density of its display
+        // IP.4 (PartPlate::render_icons' hover_id): the plate icon under a hovering pointer, plate * 16 + icon (0..5 the
+        // plate_icon()'s numbers), -1 none
+        std::atomic<int>   hover_icon{-1};
+        bool               used{false};                 // under m_windows_mutex
+    };
+    // a canvas opens: the first takes the view as it is, the next ones start as a copy of the active one. Never null.
+    Window *open_window();
+    void    close_window(Window *w);
+    // the window the user works in: commands from the engine thread (they name no window) use its camera and tab
+    void    activate(Window *w);
+    float       ui_scale() const { return win().ui_scale; }
+    void        set_ui_scale(float s) { win().ui_scale = s; }
+    const void *window_id() const { return &win(); }   // the ImGui overlay's key: a context per window
+    // while it lives, this thread's calls are for one window (each call of the bridge's OCViewport)
+    class Use
+    {
+        Window *m_before;
+    public:
+        explicit Use(Window *w);
+        ~Use();
+        Use(const Use &) = delete;
+        Use &operator=(const Use &) = delete;
+    };
+
     // bumped by each new EGL context: GL names cached before it are gone
     static unsigned gl_generation();
 
@@ -114,11 +154,11 @@ public:
     bool paint_tap(double px, double py);
     // round 6: the canvas edges the app's bars cover (pixels): the edge-anchored overlays (navigator, Assembly panels and
     // Return) are laid out inside them, as the desktop's canvas has its toolbars outside the GL area
-    void  set_safe_insets(float top, float left, float bottom, float right) { m_inset[0] = top; m_inset[1] = left; m_inset[2] = bottom; m_inset[3] = right; m_dirty = true; }
-    float inset(int edge) const { return m_inset[edge]; }   // 0 top, 1 left, 2 bottom, 3 right
+    void  set_safe_insets(float top, float left, float bottom, float right) { win().inset[0] = top; win().inset[1] = left; win().inset[2] = bottom; win().inset[3] = right; m_dirty = true; }
+    float inset(int edge) const { return win().inset[edge]; }   // 0 top, 1 left, 2 bottom, 3 right
     // the camera's pixels per app point (the view's contents scale): replies that name places on the canvas use points
-    void  set_points_scale(float k) { m_points_k = k > 0.f ? k : 1.f; }
-    float points_scale() const { return m_points_k; }
+    void  set_points_scale(float k) { win().points_k = k > 0.f ? k : 1.f; }
+    float points_scale() const { return win().points_k; }
     void set_view(const std::string &name);  // iso, top, bottom, front, rear, left, right
     // plate, selection, all. wait false (round 5b, the main thread): returns false, and does nothing, when it needs
     // the engine lock (the plate's box) and another thread holds it
@@ -134,7 +174,7 @@ public:
     struct ObjectLabel { std::string text; Slic3r::Vec2d at; bool selected; int obj, inst; std::string order; };   // order: "Sequence#: n"
     std::vector<ObjectLabel> object_labels(const Camera &cam);
     void set_pressed_icon(int plate, int icon);
-    bool preview() const { return m_preview; }
+    bool preview() const { return win().preview; }
     // the canvas menu / View menu toggles (GLCanvas3D, Plater::priv: overhang slope, labels, wireframe, X-Ray; the rest
     // are app config keys: show_axes, show_plate_gridlines, focus_mode, ...)
     nlohmann::json view_options();
@@ -157,10 +197,10 @@ public:
     void           reload();
     // the box of the selected volumes as drawn (Selection::get_bounding_box)
     Slic3r::BoundingBoxf3 selection_box();
-    Camera camera() { std::lock_guard<std::mutex> l(m_cam_mutex); return m_cam; }
-    void   set_camera(const Camera &c) { std::lock_guard<std::mutex> l(m_cam_mutex); m_cam = c; m_dirty = true; }
+    Camera camera() { std::lock_guard<std::mutex> l(m_cam_mutex); return win().cam; }
+    void   set_camera(const Camera &c) { std::lock_guard<std::mutex> l(m_cam_mutex); win().cam = c; m_dirty = true; }
     void request_redraw() { m_dirty = true; }
-    bool set_hover_icon(int icon) { return m_hover_icon.exchange(icon) != icon; }   // IP.4: true when it changed
+    bool set_hover_icon(int icon) { return win().hover_icon.exchange(icon) != icon; }   // IP.4: true when it changed
     bool labels_shown() const { return m_show_labels; }   // GLCanvas3D::m_labels.is_shown()
     // round 5b, tests: the active gizmo's grabbers on screen (px), as a finger takes them
     std::vector<std::pair<int, Slic3r::Vec2d>> gizmo_grabbers();
@@ -175,7 +215,6 @@ public:
     bool           clipping_plane(Slic3r::Vec3d &n, double &d);
 
 private:
-    std::atomic<bool> m_zoom_to_bed{false};   // the bed's shape changed: the next frame zooms to it
     bool              m_bed_stale{false};
     bool              m_bed_model_bbl{false};  // a Bambu bed model (bbl-3dp-*.stl): offset as Bed3D does     // the frame could not read the bed (engine busy)
     void snapshot();
@@ -248,16 +287,19 @@ private:
     std::vector<float>        m_caps;   // the section view's cut faces (MeshClipper::render_cut), world triangles
     std::vector<float>        m_sink_tris;   // sinking_contours, for m_sink_rev
     unsigned                  m_sink_rev{~0u};
-    std::atomic<float>        m_inset[4]{{0.f}, {0.f}, {0.f}, {0.f}};
-    std::atomic<float>        m_points_k{1.f};
     unsigned                  m_clear_rev{~0u};   // sequential_clearance's instance hulls (and tops) for this revision
     std::map<std::pair<int, int>, std::pair<Slic3r::Polygon, double>> m_clear_hulls;
     Slic3r::Transform3d drawn_matrix(const RenderVolume &r, unsigned revision, const Slic3r::Transform3d &gizmo) const;
     std::vector<float>        m_plate_mask;   // the shown plates' triangles at z = 0 (the plate shadow)
     Slic3r::BoundingBoxf3     m_plates_box;
 
-    std::mutex                m_cam_mutex;
-    Camera                    m_cam;
+    std::mutex                m_cam_mutex;       // every window's camera
+    std::deque<Window>        m_windows;         // never shrinks: a closed window's place is taken by the next one
+    std::mutex                m_windows_mutex;   // the list and Window::used; taken alone or inside m_cam_mutex
+    std::atomic<Window *>     m_active{nullptr};
+    Window                   &win() const;       // the window this thread is bound to (Use), else the active one
+    std::vector<Window *>     windows();         // the open ones
+    void                      update_preview_shown();
     std::mutex                m_scene_mutex;
     std::vector<RenderVolume> m_volumes;
     unsigned                  m_volumes_revision{0};
@@ -268,15 +310,12 @@ private:
     std::atomic<bool>         m_show_navigator{true}, m_show_outline{false};
     std::atomic<bool>         m_navigator_touch{true};   // round 6: Metal draws the navigator, so its zone takes touches
     std::atomic<bool>         m_show_axes{true}, m_show_gridlines{true}, m_focus_mode{false}, m_auto_perspective{false};
-    bool                      m_prevent_auto_type{false};
-    Camera                    m_cam_saved;               // the other view's camera (Assembly view <-> 3D view)
-    bool                      m_assemble_first{true};   // Camera::m_prevent_auto_type (under m_cam_mutex)
+    bool                      m_assemble_first{true};
     void                      set_type(bool ortho);         // under m_cam_mutex
     void                      auto_type(bool ortho);
     std::atomic<float>        m_overhang_normal_z{-0.5f};
     Slic3r::BoundingBoxf3     m_current_plate_box;
     Slic3r::Vec3f             m_up_direction{0.f, 0.f, 1.f};   // build_plate_tilt_up_direction, cached by update_view_presets
-    bool                      m_preview{false};
     bool                      m_gl_ready{false};
     std::string               m_bed_key;
     unsigned                  m_bed_texture{0};
@@ -290,9 +329,6 @@ private:
     int                       m_bed_rgba_w{0}, m_bed_rgba_h{0};
     unsigned                  m_bed_rgba_rev{0};
     std::pair<int, int>       m_pressed_icon{-1, -1};
-    // IP.4 (PartPlate::render_icons' hover_id): the plate icon under a hovering pointer, plate * 16 + icon (0..5 the
-    // plate_icon()'s numbers), -1 none
-    std::atomic<int>          m_hover_icon{-1};
     // drag
     bool                      m_dragging{false};
     bool                      m_gizmo_drag{false};

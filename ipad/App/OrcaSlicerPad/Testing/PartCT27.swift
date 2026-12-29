@@ -437,6 +437,20 @@ extension ScriptedFlow {
         await cancel()
         let storageOK = s1 && s2 && names.count == 2 && JSON.string(u4, "path").hasPrefix("sdcard/") && storage == "/sdcard"
         notes.append("PrusaLink storages \(names) sent to '\(JSON.string(u4, "path"))' again '\(storage)' error '\(drawn("error"))'")
-        check(step, p1 && p2 && texts && folder && switched && done.count == 1 && remembered && stayed && groupOK && storageOK, notes.joined(separator: "; "))
+
+        // (4) Moonraker, D54: it lists its writable config folder before gcodes; the dialog opens on gcodes, the last printer's
+        // remembered "/sdcard" or not, and a file sent to config by hand does not make config the next one's folder
+        await connect("moonraker", "127.0.0.1:17125", "", "")
+        let m1 = await open(), roots = prep()["storage_names"] as? [String] ?? [], first = drawn("storage")
+        await screen("t57-gcodes")
+        let u5 = await send(17125) {}
+        let m2 = await open()
+        let u6 = await send(17125) { SendDialogView.flowStorage?.wrappedValue = "config" }
+        let m3 = await open(), next = drawn("storage")
+        await cancel()
+        let gcodesOK = m1 && m2 && m3 && roots == ["config", "gcodes"] && first == "gcodes" && JSON.string(u5, "root") == "gcodes"
+            && JSON.string(u6, "root") == "config" && next == "gcodes"
+        notes.append("Moonraker folders \(roots) opens on '\(first)' sent to '\(JSON.string(u5, "root"))', by hand to '\(JSON.string(u6, "root"))', again '\(next)' error '\(drawn("error"))'")
+        check(step, p1 && p2 && texts && folder && switched && done.count == 1 && remembered && stayed && groupOK && storageOK && gcodesOK, notes.joined(separator: "; "))
     }
 }

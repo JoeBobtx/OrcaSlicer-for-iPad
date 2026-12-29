@@ -105,9 +105,9 @@ enum Cmd {
     static let deviceStatus      = "device.status"       // {async?} -> {online, host_type?, message}, async: {id, pending} and the event (no job state or progress from this core)
     // Projects and 2.5.0 (round 3)
     static let projectExportSliced = "project.export_sliced" // {path, plate?, all?}
-    static let projectRestoreCheck = "project.restore_check" // {} -> {available, title?, message?}: an unsaved project of an earlier session
+    static let projectRestoreCheck = "project.restore_check" // {saved?} -> {available, unsaved?, title?, message?}: the unsaved project of an earlier session (saved: an unchanged one too)
     static let projectBackupNow  = "project.backup_now"  // {} -> null: queues a backup of unsaved changes
-    static let projectRestore    = "project.restore"     // {restore: Bool} -> project.state (false drops the backup)
+    static let projectRestore    = "project.restore"     // {restore: Bool, silent?} -> project.state + document (false drops the backup)
     static let addShape          = "object.add_shape"    // {shape, size?: [x,y,z]} -> project.state
     static let bedExclude        = "bed.exclude"         // {plate?} -> {areas, volumes, mode}
     static let projectSetBedType = "project.set_bed_type" // {bed_type: name} -> presets.state (+ a presets event): the project's plate type

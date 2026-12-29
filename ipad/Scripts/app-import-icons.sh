@@ -58,6 +58,19 @@ ICONS=(
   edit_button delete add_copies save undo make_bold make_unbold make_italic make_unitalic lock_closed lock_open
   align_horizontal_left align_horizontal_center align_horizontal_right align_vertical_top align_vertical_center
   align_vertical_bottom menu_obj_text menu_obj_svg
+  # the settings pages' section headings (Tab.cpp new_optgroup icons)
+  fuzzy_skin note param_acceleration param_accessory param_adaptive_mesh param_adhension param_advanced
+  param_bed_temp param_bridge param_chamber_temp param_cooling_aux_fan param_cooling_exhaust param_cooling_fan
+  param_cooling_part_fan param_cooling_specific_layer param_dependencies_presets param_dependencies_printers
+  param_extruder_clearance param_extruder_lift_enforcement param_extruder_temp param_filament_for_features
+  param_flow_ratio_and_pressure_advance param_flush param_gcode param_infill param_information param_ironing
+  param_jerk param_junction_deviation param_layer_height param_line_width param_multi_material
+  param_ooze_prevention param_overhang param_overhang_speed param_position param_precision param_printable_space
+  param_raft param_resonance_avoidance param_retraction param_retraction_material_change param_seam
+  param_settings param_shell param_skirt param_special param_speed param_speed_first param_support
+  param_support_filament param_support_tree param_toolchange param_toolchange_multi_extruder param_tower
+  param_travel_speed param_volumetric_speed param_wall param_wall_generator param_wall_surface
+  param_z_contouring
   # the SVG tool (GLGizmoSVG init_icons: refresh, change file, bake, warning, mirror)
   refresh open burn obj_warning reflection_x reflection_y
   # the object list's icon columns (ObjectDataViewModelNode: variable height, support / colour paint, sinking, editing)

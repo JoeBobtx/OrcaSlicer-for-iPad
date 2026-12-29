@@ -117,7 +117,7 @@ struct SettingsEditorView: View {
                     let hits = p.groups.filter { !store.lines(kind, $0, search: search).isEmpty }
                     let hidden = store.hiddenHits(kind, p, search: search)
                     if !hits.isEmpty || !hidden.isEmpty {
-                        Text(p.title).font(.system(size: d.smallFont, weight: .semibold)).foregroundStyle(Theme.accent)
+                        Text(p.title).font(.system(size: d.font + 2, weight: .bold)).foregroundStyle(Theme.accent)
                         pageBody(p, d)
                         ForEach(hidden, id: \.self) { f in hiddenHit(f, d) }
                     }
@@ -251,14 +251,15 @@ struct SettingsEditorView: View {
     }
 
     private func pageBody(_ p: SettingsStore.Page, _ d: Density) -> some View {
-        VStack(alignment: .leading, spacing: d.isMac ? 8 : 12) {
+        VStack(alignment: .leading, spacing: d.isMac ? 14 : 18) {
             ForEach(p.groups) { g in
                 let lines = store.lines(kind, g, search: search)
                 if !lines.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         if !g.title.isEmpty {
-                            Text(g.title).font(.system(size: d.smallFont, weight: .semibold)).foregroundStyle(.secondary)
-                                .padding(.bottom, 2)
+                            SettingsHeading(title: g.title, icon: g.icon, d: d)
+                                .padding(.bottom, d.isMac ? 4 : 6)
+                                .flowFrame("settings-heading-\(kind.rawValue)-\(g.title)")
                         }
                         ForEach(lines) { line in
                             LineView(kind: kind, line: line, searching: !search.isEmpty)
@@ -364,6 +365,31 @@ struct VariantBar: View {
     }
 }
 
+/// A section's heading in the settings pages ("Layer height", "Line width", …): the desktop's icon and bold title
+/// (Tab::new_optgroup) on a band across the column, so a section's start stands out from its rows while scrolling.
+struct SettingsHeading: View {
+    let title: String
+    var icon: String?
+    let d: Density
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if let icon, UIImage(named: icon) != nil { OrcaIcon(icon, size: d.smallIcon) }
+            Text(title).font(.system(size: d.font + 1, weight: .bold)).foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: d.row, alignment: .leading)
+        .background(Theme.accent.opacity(scheme == .dark ? 0.30 : 0.14))
+        .overlay(alignment: .leading) { Rectangle().fill(Theme.accent).frame(width: 4) }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
 /// Page tabs in the Mac's order; those that don't fit fold into "More" (same names).
 struct PageTabs: View {
     @EnvironmentObject var density: DensityModel
@@ -407,12 +433,13 @@ struct PageTabs: View {
     private func label(_ title: String, icon: String?, on: Bool, _ d: Density, chevron: Bool = false, modified: Bool = false) -> some View {
         HStack(spacing: 4) {
             if let icon, UIImage(named: icon) != nil { OrcaIcon(icon, size: d.smallIcon - 2) }
-            Text(title).font(.system(size: d.smallFont, weight: on ? .semibold : .regular)).lineLimit(1)
+            Text(title).font(.system(size: d.smallFont, weight: on ? .bold : .regular)).lineLimit(1)
             if chevron { Image(systemName: "chevron.down").font(.system(size: d.smallFont - 3, weight: .semibold)) }
         }
         .padding(.horizontal, 6).frame(height: d.row)
         .foregroundStyle(modified ? Color.orange : on ? Theme.accent : Color.primary)
-        .overlay(alignment: .bottom) { if on { Rectangle().fill(Theme.accent).frame(height: 2) } }
+        .background { if on { UnevenRoundedRectangle(topLeadingRadius: 6, topTrailingRadius: 6).fill(Theme.accent.opacity(0.16)) } }
+        .overlay(alignment: .bottom) { if on { Rectangle().fill(Theme.accent).frame(height: 3) } }
         .hitArea(d, visible: d.row)
     }
 }

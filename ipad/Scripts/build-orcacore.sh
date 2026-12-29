@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build OrcaCore (Core/) for iOS against round 1's libslic3r build and deps prefix.
 #   Scripts/build-orcacore.sh sim|device [cmake targets...]     (default target: orcacore_linkcheck)
-#   Scripts/build-orcacore.sh package                            (both kinds built: xcframework + resources into DepsBuild/)
+#   Scripts/build-orcacore.sh package                            (xcframework + resources into DepsBuild/; first brings
+#                                                                 both kinds' existing builds up to date)
 # Run it through the lock, detached:
 #   Scripts/locked-build.sh core-sim Scripts/build-orcacore.sh sim
 # Output: build/core-<kind>/ (ignored). JOBS (default 5) sets the parallel compile jobs.
@@ -9,7 +10,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KIND="${1:-sim}"; shift || true
 ORCA_SRC="$(cd "$ROOT/Vendor/OrcaSlicer" && pwd -P)"
-if [ "$KIND" = package ]; then exec "$ROOT/Scripts/package-orcacore.sh"; fi
+if [ "$KIND" = package ]; then
+  # An iPad install once carried an old engine: only the Simulator kind had been rebuilt after a fix, and the package
+  # took the device kind as it was. So build each kind here; a kind never built is package-orcacore.sh's error.
+  for kind in ${ORCA_KINDS:-device sim}; do
+    [ ! -f "$ROOT/build/core-$kind/liborcacore.a" ] || "$0" "$kind"
+  done
+  exec "$ROOT/Scripts/package-orcacore.sh"
+fi
 case "$KIND" in sim) SYSROOT=iphonesimulator ;; device) SYSROOT=iphoneos ;; *) echo "usage: $0 sim|device|package [targets]" >&2; exit 2 ;; esac
 B="$ROOT/build/core-$KIND"
 mkdir -p "$B"

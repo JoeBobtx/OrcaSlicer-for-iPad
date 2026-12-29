@@ -414,6 +414,7 @@ extension ScriptedFlow {
         let ids = app.objects.map(\.id)
         func frame(_ id: String) -> CGRect? { vc.view.window.flatMap { FlowTargets.shared.frame(id, in: $0) } }
         var listed = true
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         if vc.win.sidebarShown { listed = await wait(10) { ids.allSatisfy { frame("object-\($0)") != nil } } }
         /// The object ids a pick grid over the canvas finds (a busy pick is read again after the next frame).
         func drawn() async -> Set<Int> {

@@ -42,16 +42,63 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 }
 
 enum MenuBarBuilder {
+    /// The app's menus in the system's bar. UIKit drops a whole menu, without an error, when one key command in it has
+    /// a key that is already in the bar: the system's own "Open…" (there because the app opens documents; ⌘O) took all
+    /// of File with it. So File keeps only the system's Close Window, and an item whose key the system still holds
+    /// (one the user picked, such as ⌘M) comes without its key.
     @MainActor static func build(_ b: UIMenuBuilder) {
-        b.replaceChildren(ofMenu: .about) { _ in [MenuAction.about.command()] }
-        b.replaceChildren(ofMenu: .preferences) { _ in [MenuAction.preferences.command(), MenuAction.changeFolder.command()] }
-        b.insertChild(UIMenu(options: .displayInline, children: MenuSpec.elements(MenuSpec.file.items)), atStartOfMenu: .file)
-        b.replaceChildren(ofMenu: .edit) { _ in MenuSpec.elements(MenuSpec.edit.items) }
-        b.replaceChildren(ofMenu: .view) { _ in MenuSpec.elements(MenuSpec.view.items) }
+        let ours: [UIMenu.Identifier] = [.about, .preferences, .edit, .view, .help]
+        for id in ours { b.replaceChildren(ofMenu: id) { _ in [] } }
         b.remove(menu: .format)
-        b.insertSibling(MenuSpec.menu(MenuSpec.calibration, id: "calibration"), afterMenu: .view)
-        b.insertChild(UIMenu(options: .displayInline, children: MenuSpec.elements(MenuSpec.window.items)), atStartOfMenu: .window)
-        b.replaceChildren(ofMenu: .help) { _ in MenuSpec.elements(MenuSpec.help.items) }
+        b.replaceChildren(ofMenu: .file) { $0.filter { ($0 as? UIMenu)?.identifier == .close } }
+        let taken = Set((b.menu(for: .root).map(keys) ?? []))
+        func made(_ e: [MenuSpec.Entry]) -> [UIMenuElement] { MenuSpec.elements(e, taken: taken) }
+        b.replaceChildren(ofMenu: .about) { _ in made([.item(.about)]) }
+        b.replaceChildren(ofMenu: .preferences) { _ in made([.item(.preferences), .item(.changeFolder)]) }
+        b.replaceChildren(ofMenu: .file) { made(MenuSpec.file.items) + $0 }
+        b.replaceChildren(ofMenu: .edit) { _ in made(MenuSpec.edit.items) }
+        b.replaceChildren(ofMenu: .view) { _ in made(MenuSpec.view.items) }
+        b.insertSibling(UIMenu(title: MenuSpec.calibration.title, identifier: calibration, children: made(MenuSpec.calibration.items)),
+                        afterMenu: .view)
+        b.insertChild(UIMenu(options: .displayInline, children: made(MenuSpec.window.items)), atStartOfMenu: .window)
+        b.replaceChildren(ofMenu: .help) { _ in made(MenuSpec.help.items) }
+        if ScriptedFlow.isRequested {
+            let menus: [(String, UIMenu.Identifier)] = [("OrcaSlicer", .application), ("File", .file), ("Edit", .edit), ("View", .view),
+                                                        ("Calibration", calibration), ("Window", .window), ("Help", .help)]
+            for (title, id) in menus { ScriptedFlow.builtBar[title] = b.menu(for: id).map(commands) ?? [] }
+        }
+    }
+
+    static let calibration = UIMenu.Identifier("dev.orcaslicerpad.menu.calibration")
+
+    /// A menu's commands, its submenus' too.
+    @MainActor static func commands(_ m: UIMenu) -> [UICommand] {
+        m.children.flatMap { e in (e as? UIMenu).map(commands) ?? (e as? UICommand).map { [$0] } ?? [] }
+    }
+
+    @MainActor static func keys(_ m: UIMenu) -> [MenuKey] {
+        commands(m).compactMap { c in
+            (c as? UIKeyCommand).flatMap { k in k.input.map { MenuKey(input: $0.lowercased(), mods: k.modifierFlags.rawValue) } }
+        }
+    }
+}
+
+/// A key command's key, to compare.
+struct MenuKey: Hashable { let input: String; let mods: Int }
+
+/// The menu bar asks the responder chain of the window in use. When nothing in the window has the keyboard (a value was
+/// typed and confirmed) that chain begins at the window itself, above the view controller that runs the menus, and every
+/// item would be dimmed: the window hands them down.
+final class MainWindow: UIWindow {
+    weak var main: MainViewController?
+
+    override func target(forAction action: Selector, withSender sender: Any?) -> Any? {
+        if sender is UICommand, let main, main.canPerformAction(action, withSender: sender) { return main }
+        return super.target(forAction: action, withSender: sender)
+    }
+
+    override func provider(for element: UIDeferredMenuElement) -> UIDeferredMenuElement.Provider? {
+        element.identifier == MenuSpec.recentID ? main?.provider(for: element) : super.provider(for: element)
     }
 }
 
@@ -70,9 +117,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         ws.activationConditions.canActivateForTargetContentIdentifierPredicate = NSPredicate(value: true)
         ws.activationConditions.prefersToActivateForTargetContentIdentifierPredicate = NSPredicate(value: true)
         log("scene: connected (\(UIApplication.shared.openSessions.count) session(s)\(options.urlContexts.isEmpty ? "" : ", with a file"))")
-        let w = UIWindow(windowScene: ws)
+        let w = MainWindow(windowScene: ws)
         let vc = MainViewController(app: app)
         main = vc
+        w.main = vc
         // The scripted flow wraps the window in a test frame that can narrow it (Testing/TestFrame.swift).
         w.rootViewController = ScriptedFlow.isRequested ? TestFrameController(content: vc) : vc
         w.makeKeyAndVisible()

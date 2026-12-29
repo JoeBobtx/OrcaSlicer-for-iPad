@@ -22,9 +22,13 @@ extension MainViewController {
     /// object is not known yet: it picks again after each frame, as a busy tap does, and gives the object (or the plate
     /// whose empty bed it is) once the core answers; nil (a grabber, a tool open off the object, still busy after 2 s,
     /// or called off) leaves the menu empty and the selection alone.
-    func prefetchCoreMenu(object: CoreMenuFetch.Press?, plate: Int? = nil, resolve: CoreMenuFetch.Resolve? = nil) -> CoreMenuFetch {
+    /// `keepSelection`: a press off the objects leaves the selection alone (a right press that moved).
+    func prefetchCoreMenu(object: CoreMenuFetch.Press?, plate: Int? = nil, keepSelection: Bool = false,
+                          resolve: CoreMenuFetch.Resolve? = nil) -> CoreMenuFetch {
         let fetch = CoreMenuFetch()
         fetch.object = object
+        fetch.plate = plate
+        fetch.keepSelection = keepSelection
         fetch.resolve = resolve
         fetch.task = Task { @MainActor [weak self] in
             // UIKit asks for the configuration near touch-down, before it knows the press is not a
@@ -43,12 +47,14 @@ extension MainViewController {
                 fetch.resolve = nil
             }
             fetch.started = true
+            // A moved right press the core first answered "busy" for, on empty space after all: nothing changes.
+            if keepSelection, object == nil, plate == nil, self.app.hasSelection { fetch.items = []; return [] }
             if let o = object {
                 if let item = self.app.pressSelection(obj: o.obj, inst: o.inst, vol: o.vol) {
                     _ = await self.app.run(Cmd.selectionSet, ["items": [["obj": item[0], "inst": item[1], "vol": item[2]]]])
                     MenuTiming.mark("selected")
                 }
-            } else if self.app.hasSelection {
+            } else if self.app.hasSelection, !keepSelection {
                 _ = await self.app.run(Cmd.selectionSet, ["items": [Any]()])
                 MenuTiming.mark("deselected")
             }
@@ -76,7 +82,8 @@ extension MainViewController {
             Task { @MainActor in
                 let items = await fetch.task?.value ?? []
                 // Called off by a drag that UIKit did not see as one: fetch now after all.
-                if !fetch.started { return fill(await self.prefetchCoreMenu(object: fetch.object, resolve: fetch.resolve).task?.value ?? []) }
+                if !fetch.started { return fill(await self.prefetchCoreMenu(object: fetch.object, plate: fetch.plate, keepSelection: fetch.keepSelection,
+                                                                                         resolve: fetch.resolve).task?.value ?? []) }
                 fill(items)
             }
         }])
@@ -162,6 +169,8 @@ extension MainViewController {
                 extra.merge(more) { a, _ in a }
             }
             guard let r = await app.menuRun(id, extra) else { return }
+            // ObjectList::load_generic_subobject ends with switch_to_object, so the new part shows in the list.
+            if parts.count == 3, parts[0] == "add", JSON.string(r, "ui").isEmpty { win.processObjectsMode = true }
             handleMenuResult(r, id, at: point)
         }
     }
@@ -189,6 +198,7 @@ extension MainViewController {
             let labels = JSON.dict(JSON.dict(r, "layers"), "labels").compactMapValues { $0 as? String }
             if !labels.isEmpty && labels != app.layerLabels { app.layerLabels = labels }
             let obj = JSON.int(r, "obj", -1)
+            win.processObjectsMode = true   // GUI_Factories.cpp: layers_editing, then switch_to_object
             if obj >= 0 { Task { _ = await app.listSelect(.layerRoot(obj), order: [.layerRoot(obj)], mods: []) } }
         case "load_part": presentLoadPartPicker(type: JSON.string(r, "type", "part"))   // Add Part / Modifier / … ▸ Load…
         case "export":   // More ▸ Export as one STL / as STLs / one DRC / as DRCs: the selection only
@@ -372,8 +382,9 @@ extension MainViewController {
 }
 
 extension WindowActions {
-    func prefetchCoreMenu(object: CoreMenuFetch.Press?, plate: Int? = nil, resolve: CoreMenuFetch.Resolve? = nil) -> CoreMenuFetch? {
-        vc?.prefetchCoreMenu(object: object, plate: plate, resolve: resolve)
+    func prefetchCoreMenu(object: CoreMenuFetch.Press?, plate: Int? = nil, keepSelection: Bool = false,
+                          resolve: CoreMenuFetch.Resolve? = nil) -> CoreMenuFetch? {
+        vc?.prefetchCoreMenu(object: object, plate: plate, keepSelection: keepSelection, resolve: resolve)
     }
     func coreContextMenu(_ fetch: CoreMenuFetch) -> UIMenu? { vc?.coreContextMenu(fetch) }
     func coreMenuElements(_ items: [[String: Any]], extra: [String: Any] = [:]) -> [UIMenuElement] { vc?.coreMenuElements(items, extra: extra) ?? [] }
@@ -438,6 +449,11 @@ enum MenuTiming {
     var started = false
     /// The canvas point the menu was asked for (points).
     var point: CGPoint?
+    /// Opened by a click (a right click, the Pencil's squeeze), or a newer press went down: no drag comes from that press.
+    var noDrag = false
+    /// The plate whose empty bed was pressed, and `prefetchCoreMenu`'s `keepSelection`: for a second fetch.
+    var plate: Int?
+    var keepSelection = false
     /// A drag began on this press: no selection change, no menu.get (they would hold the engine).
     func cancel() { if !started { task?.cancel() } }
 }

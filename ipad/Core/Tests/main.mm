@@ -11937,6 +11937,151 @@ static void run_all()
         d[@"fails"] = fails;
         return (BOOL) (fails.count == 0);
     });
+    // D52: File > New Window: two canvases on one project. Each keeps its own Prepare / Preview, camera and size, whichever
+    // was set or resized last; before, the last window to pick a tab decided what both drew
+    test(@"D52 two windows: Preview in one and Prepare in the other, cameras and sizes apart", [&](NSMutableDictionary *d) {
+        if (!fresh_project(@[model(@"cube20.stl")])) return NO;
+        NSMutableArray *fails = [NSMutableArray array];
+        auto check = [&](BOOL ok, NSString *what) { if (!ok) [fails addObject:what]; };
+        d[@"slice"] = slice_and_wait(0, 300)[@"state"] ?: @"?";
+        NSArray *off = call(@"project.state", @{})[@"objects"][0][@"instances"][0][@"offset"];
+        const double cx = [off[0] doubleValue], cy = [off[1] doubleValue];
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        // one frame of a window, as its own display link draws it: no resize in between, the size is the window's own
+        auto frame = [&](id<OCViewport> v, int w, int h, NSData *__strong *px = nullptr) {
+            __block NSInteger segments = -1;
+            __block NSData *p = nil;
+            main_sync(^{ @autoreleasepool {
+                p = [(id<OCViewportTestHooks>) v renderOffscreenWidth:w height:h device:dev];
+                NSDictionary *st = [(id<OCViewportTestHooks>) v frameStats];   // the segments loaded, 0 for a frame of Prepare
+                segments = [st[@"preview"] boolValue] ? [st[@"segments"] integerValue] : 0;
+            } });
+            if (px) *px = p;
+            return p ? segments : -1;
+        };
+        auto corner = [&](id<OCViewport> v) {
+            __block CGPoint at = CGPointZero;
+            main_sync(^{
+                NSDictionary *p = [(id<OCViewportTestHooks>) v projectWorldX:0 y:0 z:0];
+                at = CGPointMake([p[@"x"] doubleValue], [p[@"y"] doubleValue]);
+            });
+            return at;
+        };
+        auto same = [](CGPoint a, CGPoint b) { return std::hypot(a.x - b.x, a.y - b.y) < 0.01; };
+        const int aw = kW * 2, ah = kH * 2, bw = 960, bh = 1080;   // the iPad at 2x and half of a 1080p monitor at 1x
+        main_sync(^{
+            [V resizeToWidth:aw / 2.0 height:ah / 2.0 scale:2.0];
+            [V setPreview:YES plate:0 shown:YES];
+            [V setView:@"iso"];
+            [V zoomTo:@"plate"];
+        });
+        frame(V, aw, ah);   // the first Preview frame loads the result
+        NSData *a0 = nil, *a1 = nil, *b0 = nil, *b1 = nil;
+        const NSInteger alone = frame(V, aw, ah, &a0);
+        const CGPoint ca = corner(V);
+        // the second window opens in Prepare, as MainViewController does: its tab, then its size
+        __block id<OCViewport> W = nil;
+        main_sync(^{
+            W = [OCCore viewportForEngine:E];
+            [W setPreview:NO plate:0 shown:NO];
+            [W resizeToWidth:bw height:bh scale:1.0];
+            [W setView:@"top"];
+            [W zoomTo:@"plate"];
+        });
+        frame(W, bw, bh);
+        const NSInteger sa = frame(V, aw, ah, &a1), sb = frame(W, bw, bh, &b0);
+        d[@"segments"] = @{@"preview alone": @(alone), @"preview": @(sa), @"prepare": @(sb)};
+        d[@"preview_changed"] = @(pixels_changed(a0, a1));
+        check(alone > 0 && sa == alone, @"the first window still draws the toolpaths");
+        check(sb == 0, @"the new window draws Prepare");
+        check(pixels_changed(a0, a1) == 0, @"the first window's picture is the same as before");
+        check(same(ca, corner(V)), @"the first window's camera and size are its own");
+        // orbit, zoom and pan in one: the other stays
+        const CGPoint cb = corner(W);
+        main_sync(^{ [V orbitByDX:80 dy:20]; [V zoomBy:1.5 atX:200 y:200]; [V panByDX:30 dy:-40]; });
+        check(!same(ca, corner(V)), @"the first window's camera moves");
+        check(same(cb, corner(W)), @"the second window's camera stays");
+        frame(V, aw, ah);
+        frame(W, bw, bh, &b1);
+        d[@"prepare_changed"] = @(pixels_changed(b0, b1));
+        check(pixels_changed(b0, b1) == 0, @"the second window's picture is the same as before");
+        // D52: apart when opened, the same picture again at the next redraw. Every kind of redraw, both windows
+        // drawn after each: the camera of either, a new size of either, a click into either, a new slice
+        NSMutableArray *redraws = [NSMutableArray array];
+        auto apart = [&](id<OCViewport> w, NSString *what, int vw, int ww) {
+            const NSInteger p1 = frame(V, vw, ah), q1 = frame(w, ww, bh), p2 = frame(V, vw, ah), q2 = frame(w, ww, bh);
+            [redraws addObject:[NSString stringWithFormat:@"%@: %ld %ld %ld %ld", what, (long) p1, (long) q1, (long) p2, (long) q2]];
+            check(p1 > 0 && p2 > 0 && q1 == 0 && q2 == 0, [@"still Preview and Prepare after " stringByAppendingString:what]);
+        };
+        main_sync(^{ [W orbitByDX:-60 dy:30]; [W zoomBy:0.8 atX:100 y:100]; });
+        apart(W, @"the second window's camera moved", aw, bw);
+        main_sync(^{ [V orbitByDX:-40 dy:10]; });
+        apart(W, @"the first window's camera moved", aw, bw);
+        main_sync(^{ [V resizeToWidth:aw / 4.0 height:ah / 2.0 scale:2.0]; });
+        apart(W, @"the first window resized", aw / 2, bw);
+        main_sync(^{ [W resizeToWidth:bw + 200 height:bh scale:1.0]; });
+        apart(W, @"the second window resized", aw / 2, bw + 200);
+        main_sync(^{ [V resizeToWidth:aw / 2.0 height:ah / 2.0 scale:2.0]; [W resizeToWidth:bw height:bh scale:1.0]; });
+        main_sync(^{ [W becomeActive]; });
+        apart(W, @"the second window made key", aw, bw);
+        main_sync(^{ [V becomeActive]; });
+        apart(W, @"the first window made key", aw, bw);
+        NSError *ce = nil;
+        call(@"config.set", @{@"type": @"print", @"key": @"layer_height", @"value": @"0.12"}, &ce);
+        d[@"slice2"] = slice_and_wait(0, 300)[@"state"] ?: @"?";
+        apart(W, @"a new slice", aw, bw);
+        const NSInteger resliced = frame(V, aw, ah);
+        check(!ce && resliced > alone, @"the first window draws the new slice's toolpaths");
+        call(@"presets.discard", @{@"type": @"print"}, &ce);
+        d[@"slice3"] = slice_and_wait(0, 300)[@"state"] ?: @"?";
+        apart(W, @"the slice with the old settings", aw, bw);
+        d[@"redraws"] = redraws;
+        // the tabs swapped, one after the other: each follows its own from its next frame on
+        main_sync(^{ [W setPreview:YES plate:0 shown:YES]; });
+        const NSInteger both_a = frame(V, aw, ah), both_b = frame(W, bw, bh);
+        main_sync(^{ [V setPreview:NO plate:0 shown:NO]; });
+        const NSInteger swap_a = frame(V, aw, ah), swap_b = frame(W, bw, bh);
+        d[@"swapped"] = @[@(both_a), @(both_b), @(swap_a), @(swap_b)];
+        check(both_a > 0 && both_b > 0, @"Preview in both");
+        check(swap_a == 0 && swap_b > 0, @"swapped: Prepare in the first, Preview in the second");
+        // a command names no window: it goes by the one the user works in (the object list's menu, none in Preview)
+        call(@"selection.set", @{@"items": @[@{@"obj": @0, @"inst": @0, @"vol": @(-1)}]});
+        auto menu = [&](id<OCViewport> v) {
+            main_sync(^{ [v becomeActive]; });
+            return (NSString *) (call(@"menu.get", @{@"row": @"list"})[@"kind"] ?: @"?");
+        };
+        NSString *menu_a = menu(V), *menu_b = menu(W);
+        d[@"menus"] = @[menu_a, menu_b];
+        check([menu_a isEqual:@"object"] && [menu_b isEqual:@"none"], @"commands follow the active window's tab");
+        // a pick goes by the window's own camera: the cube's top is at another point in each (both cameras set before the picks)
+        auto top = [&](id<OCViewport> v) {
+            __block CGPoint at = CGPointZero;
+            main_sync(^{
+                NSDictionary *p = [(id<OCViewportTestHooks>) v projectWorldX:cx y:cy z:20];
+                at = CGPointMake([p[@"x"] doubleValue], [p[@"y"] doubleValue]);
+            });
+            return at;
+        };
+        auto hits = [&](id<OCViewport> v, CGPoint at) {
+            __block BOOL hit = NO;
+            main_sync(^{ hit = [[v pickAtX:at.x y:at.y][@"kind"] isEqual:@"object"]; });
+            return hit;
+        };
+        main_sync(^{ [V setView:@"top"]; [V zoomTo:@"all"]; [W setView:@"iso"]; [W zoomTo:@"plate"]; });
+        const CGPoint top_a = top(V), top_b = top(W);
+        const BOOL hit_a = hits(V, top_a), hit_b = hits(W, top_b), hit_a2 = hits(V, top_a);
+        d[@"picks"] = @[@(hit_a), @(hit_b), @(hit_a2)];
+        check(!same(top_a, top_b) && hit_a && hit_b && hit_a2, @"picking goes by each window's camera");
+        // the second window closed: the first goes on as it was
+        const CGPoint before = corner(V);
+        main_sync(^{ @autoreleasepool { W = nil; } });
+        check(same(before, corner(V)) && frame(V, aw, ah) == 0, @"the first window after the second closed");
+        main_sync(^{ [V setPreview:YES plate:0]; });
+        check(frame(V, aw, ah) > 0, @"the first window's Preview after the second closed");
+        main_sync(^{ [V setPreview:NO plate:0]; });
+        d[@"fails"] = fails;
+        return (BOOL) (fails.count == 0);
+    });
     // D51: a legend pick is saved for "Last used" (preview_last_view_type) without stopping the drawing: AppConfig::save()
     // throws off the engine thread, so a save by the drawing itself failed every frame until preview.info ran
     test(@"D51 Preview legend pick: the next frames draw, no error, the pick is in the settings file", [&](NSMutableDictionary *d) {
@@ -13874,6 +14019,56 @@ static void run_all()
         d[@"ready"] = @(ready); d[@"plain"] = @(plain); d[@"question"] = q; d[@"reply"] = pr ?: @{};
         if (e) d[@"error"] = err_desc(e);
         return ready && plain;
+    });
+
+    // D54 (Moonraker can list `config` before `gcodes`): the folder the send dialog opens on.
+    // The Moonraker mock lists its folders as a real printer does: config (writable), logs (read only), gcodes (writable)
+    test(@"D54 send dialog opens on gcodes", [&](NSMutableDictionary *d) {
+        return keep_connection([&] {
+            [E setAnswersQuestions:NO];
+            NSError *e = nil;
+            auto open = [&]() -> NSDictionary * {
+                const NSUInteger mark = event_mark();
+                NSDictionary *r = call(@"printhost.send_prepare", @{@"plate": @0}, &e, 30);
+                return [r[@"started"] boolValue] ? wait_event(mark, @"printhost_send", 30)[@"data"] ?: @{} : @{};
+            };
+            auto roots = [&]() -> NSArray * {   // where the mock printer got each file
+                NSData *u = [NSData dataWithContentsOfURL:[NSURL URLWithString:@"http://127.0.0.1:7125/mock/uploads"]];
+                NSMutableArray *out = [NSMutableArray array];
+                for (NSDictionary *f in u ? [NSJSONSerialization JSONObjectWithData:u options:0 error:nil][@"uploads"] : @[])
+                    if ([f[@"name"] hasPrefix:@"d54-"]) [out addObject:[NSString stringWithFormat:@"%@>%@", f[@"name"], f[@"root"]]];
+                return out;
+            };
+            auto send = [&](NSString *name, NSString *storage, NSString *remember) {
+                call(@"printhost.send", @{@"plate": @0, @"filename": name, @"action": @"upload", @"storage": storage, @"storage_name": remember}, &e, 30);
+            };
+            auto got = [&](NSString *what) {
+                for (int i = 0; i < 100 && ![roots() containsObject:what]; ++i) [NSThread sleepForTimeInterval:0.2];
+                return BOOL([roots() containsObject:what]);
+            };
+            if (!t45_host(@"moonraker", @"127.0.0.1:7125")) { d[@"error"] = @"setup failed"; return NO; }
+            // (1) nothing remembered: gcodes, although config comes first; the list itself stays the desktop's
+            send(@"d54-a.gcode", @"gcodes", @"");
+            NSDictionary *first = open();
+            const BOOL one = [first[@"storage_names"] isEqual:@[@"config", @"gcodes"]] && [first[@"storage"] isEqual:@"gcodes"];
+            // (2) config picked by hand goes there and is not remembered as the default; the next one goes to gcodes
+            send(@"d54-b.gcode", @"config", @"config");
+            NSDictionary *after = open();
+            send(@"d54-c.gcode", after[@"storage"] ?: @"?", after[@"storage"] ?: @"?");
+            const BOOL two = [after[@"storage"] isEqual:@"gcodes"] && got(@"d54-b.gcode>config") && got(@"d54-c.gcode>gcodes");
+            // (3) another printer's storage: its own is remembered as before, this printer does not take it, nor the other way round
+            if (!t45_host(@"prusalink", @"127.0.0.1:7127")) { d[@"error"] = @"PrusaLink setup failed"; return NO; }
+            NSDictionary *other = open();   // "gcodes" is remembered: not one of PrusaLink's
+            send(@"d54-d.gcode", @"/sdcard", @"sdcard");   // sent by path, remembered by name
+            NSDictionary *kept = open();
+            if (!t45_host(@"moonraker", @"127.0.0.1:7125")) { d[@"error"] = @"setup failed"; return NO; }
+            NSDictionary *back = open();
+            const BOOL three = [other[@"storage"] isEqual:@"usb"] && [kept[@"storage"] isEqual:@"sdcard"] && [back[@"storage"] isEqual:@"gcodes"];
+            send(@"d54-e.gcode", @"gcodes", @"");   // as before the test: nothing remembered
+            d[@"first"] = @[first[@"storage_names"] ?: @"-", first[@"storage"] ?: @"-"]; d[@"after_config"] = after[@"storage"] ?: @"-"; d[@"roots"] = roots();
+            d[@"prusalink"] = @[other[@"storage"] ?: @"-", kept[@"storage"] ?: @"-"]; d[@"back"] = back[@"storage"] ?: @"-"; d[@"error"] = err_desc(e);
+            return BOOL(!e && one && two && three);
+        });
     });
 
     // T45 part 3 set B: FlashforgePrintHostSendDialog against the local mock (127.0.0.1:8898, Scripts/mock-hosts)

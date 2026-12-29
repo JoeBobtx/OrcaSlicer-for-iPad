@@ -161,6 +161,7 @@ extension ScriptedFlow {
         guard !app.engine.isMock else { return check(step, true, "mock engine: the core answers list.key") }
         await t46Close(vc)
         vc.win.tab = .prepare; vc.win.gizmo = nil; vc.win.sidebarShown = true
+        vc.win.processObjectsMode = true   // D55: the object list shows under Objects only
         if app.objects.isEmpty {
             let doc = FileManager.default.temporaryDirectory.appendingPathComponent("t46-cube.stl")
             try? cube20STL().write(to: doc, atomically: true, encoding: .utf8)

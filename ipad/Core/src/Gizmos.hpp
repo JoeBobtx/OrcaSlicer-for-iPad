@@ -92,11 +92,11 @@ public:
     // the selection's box in the current reference system: its axes and centre (frame) and half size; false if empty
     bool               selection_frame(const std::vector<RenderVolume> &vols, unsigned revision, Slic3r::Transform3d &frame, Slic3r::Vec3d &half);
     std::string        coords() { std::lock_guard<std::mutex> l(m_mutex); return m_coords; }
-    void               set_ui_scale(float s) { m_ui_scale = s; }
-    float              ui_scale() const { return m_ui_scale; }
+    void               set_ui_scale(float s);   // of the window this thread's calls are for (Viewport::Window)
+    float              ui_scale() const;
     double inv_zoom(const Camera &cam) const;   // GLGizmoBase::INV_ZOOM: world units per pixel at the target
-    float  grabber_px() const { return 16.f * m_ui_scale; }   // Grabber::FixedGrabberSize (dp)
-    float  touch_px() const { return 28.f * m_ui_scale; }     // how far from a grabber a finger still takes it
+    float  grabber_px() const { return 16.f * ui_scale(); }   // Grabber::FixedGrabberSize (dp)
+    float  touch_px() const { return 28.f * ui_scale(); }     // how far from a grabber a finger still takes it
 
     // GLGizmoCut3D: the cut plane of the selected instance (world centre + rotation), set up by update_planes()
     struct CutPlane
@@ -222,7 +222,6 @@ private:
 
     std::mutex   m_mutex;
     std::string  m_active;
-    float        m_ui_scale{1};
     Drag         m_drag;
     SelBox       m_box;          // cached for m_box_revision
     unsigned     m_box_revision{~0u};

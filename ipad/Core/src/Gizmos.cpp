@@ -73,6 +73,9 @@ static void rotate_basis(int axis, Vec3d &u, Vec3d &v, Vec3d &n)
     n = u.cross(v);
 }
 
+void  Gizmos::set_ui_scale(float s) { Viewport::get().set_ui_scale(s); }
+float Gizmos::ui_scale() const { return Viewport::get().ui_scale(); }
+
 Gizmos &Gizmos::get()
 {
     static Gizmos g;
@@ -454,7 +457,7 @@ void Gizmos::render(const std::vector<RenderVolume> &vols, unsigned revision, co
             return;
         }
         const double len = 0.5 * m_cut.radius;   // m_grabber_connection_len
-        const double size = std::max(32.0 * iz * 0.05, 4.0 * iz) * 2.0 * m_ui_scale;   // get_half_size(get_grabber_mean_size), touch sized
+        const double size = std::max(32.0 * iz * 0.05, 4.0 * iz) * 2.0 * ui_scale();   // get_half_size(get_grabber_mean_size), touch sized
         const int g = m_drag.grabber;
         auto to_world = [&](const Vec3d &v) { return Vec3d(base * v); };
         if (g < 0 || g == 0) {
@@ -665,7 +668,7 @@ bool Gizmos::drag_start(const std::vector<RenderVolume> &vols, unsigned revision
     if (m_active == "cut") {
         if (!m_cut.valid || m_cut_edit.editing) return false;
         const double iz = inv_zoom(cam), len = 0.5 * m_cut.radius;
-        const double size = std::max(32.0 * iz * 0.05, 4.0 * iz) * 2.0 * m_ui_scale;
+        const double size = std::max(32.0 * iz * 0.05, 4.0 * iz) * 2.0 * ui_scale();
         const Transform3d base = Geometry::translation_transform(m_cut.center) * m_cut.rotation;
         const Vec2d f(px, py);
         Drag best;

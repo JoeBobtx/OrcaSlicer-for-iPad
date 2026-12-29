@@ -235,9 +235,10 @@ enum MenuAction: String, CaseIterable {
         }
     }
 
-    func command() -> UICommand {
+    /// `taken`: the keys the system's own menu bar items hold; the bar would refuse a second command with one of them.
+    func command(taken: Set<MenuKey> = []) -> UICommand {
         let plist = rawValue
-        if let k = key {
+        if let k = key, !taken.contains(MenuKey(input: k.input.lowercased(), mods: k.mods.rawValue)) {
             let c = UIKeyCommand(title: title, action: selector, input: k.input, modifierFlags: k.mods, propertyList: plist)
             return c
         }
@@ -292,15 +293,15 @@ enum MenuSpec {
     static let app = Group(title: "OrcaSlicer", items: [.item(.about), .separator, .item(.preferences), .item(.changeFolder)])
     static let all = [file, edit, view, calibration, window, help]
 
-    static func elements(_ entries: [Entry]) -> [UIMenuElement] {
+    @MainActor static func elements(_ entries: [Entry], taken: Set<MenuKey> = []) -> [UIMenuElement] {
         var out: [UIMenuElement] = []
         var run: [UIMenuElement] = []
         func flush() { if !run.isEmpty { out.append(UIMenu(title: "", options: .displayInline, children: run)); run = [] } }
         for e in entries {
             switch e {
-            case .item(let a): run.append(a.command())
+            case .item(let a): run.append(a.command(taken: taken))
             case .separator: flush()
-            case .submenu(let t, let children): run.append(UIMenu(title: t, children: elements(children)))
+            case .submenu(let t, let children): run.append(UIMenu(title: t, children: elements(children, taken: taken)))
             case .recent: run.append(recentMenu())
             }
         }
@@ -310,30 +311,32 @@ enum MenuSpec {
 
     /// T42: File > Recent files (2.5.1 MainFrame m_recent_projects: wxFileHistory of 18, wxFH_PATH_SHOW_ALWAYS, filled from
     /// get_recent_projects; open_recent_project on a pick). The core's `home.recent` list, newest first: "N name" with
-    /// the path below it. The window sets the two closures; a pick goes through the core as Home's card does (a gone
-    /// file: Error "The project is no longer available."). Empty while the list is (2.5.1 greys the submenu).
-    static var recentItems: () -> [[String: Any]] = { [] }
-    static var openRecent: (String) -> Void = { _ in }
+    /// the path below it. A pick goes through the core as Home's card does (a gone file: Error "The project is no longer
+    /// available."), in the window that asked: the one whose ≡ menu it is, or for the menu bar the one in use, which
+    /// UIKit finds through the responder chain (MainViewController.provider(for:)). Empty while the list is (2.5.1 greys
+    /// the submenu).
+    static let recentID = UIDeferredMenuElement.Identifier("dev.orcaslicerpad.menu.recent")
     static let recentMax = 18
 
     static func recentEntries(_ items: [[String: Any]]) -> [(title: String, path: String)] {
         items.prefix(recentMax).enumerated().map { i, it in ("\(i + 1) \(JSON.string(it, "project_name"))", JSON.string(it, "path")) }
     }
 
-    static func recentActions() -> [UIAction] {
-        recentEntries(recentItems()).map { e in
-            let a = UIAction(title: e.title) { _ in openRecent(e.path) }
+    @MainActor static func recentActions(_ window: WindowActions) -> [UIAction] {
+        guard let app = AppModel.shared else { return [] }
+        return recentEntries(app.recentItems).map { e in
+            let a = UIAction(title: e.title) { [weak window] _ in window?.openRecentPath(e.path) }
             a.subtitle = e.path
-            if MainActor.assumeIsolated({ AppModel.shared?.slice.isRunning ?? false }) { a.attributes = .disabled }   // T44: can_open_project
+            if app.slice.isRunning { a.attributes = .disabled }   // T44: can_open_project
             return a
         }
     }
 
-    static func recentMenu() -> UIMenu {
-        UIMenu(title: "Recent files", children: [UIDeferredMenuElement.uncached { done in done(recentActions()) }])
-    }
-
-    static func menu(_ g: Group, id: String) -> UIMenu {
-        UIMenu(title: g.title, identifier: UIMenu.Identifier("dev.orcaslicerpad.menu.\(id)"), children: elements(g.items))
+    /// `window`: the ≡ menu's own; none for the menu bar, which is the same for every window.
+    @MainActor static func recentMenu(_ window: WindowActions? = nil) -> UIMenu {
+        let list = window.map { w in
+            UIDeferredMenuElement.uncached { [weak w] done in done(w.map { recentActions($0) } ?? []) }
+        } ?? .usingFocus(identifier: recentID, shouldCacheItems: false)
+        return UIMenu(title: "Recent files", children: [list])
     }
 }

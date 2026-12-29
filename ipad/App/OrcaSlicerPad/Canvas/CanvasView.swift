@@ -179,6 +179,7 @@ final class CanvasView: UIView {
 
     func setKeyWindow(_ key: Bool) {
         isKey = key
+        if key { viewport?.becomeActive?() }   // D52: commands that name no window use this one's camera and tab
         link?.preferredFrameRateRange = frameRange
     }
 

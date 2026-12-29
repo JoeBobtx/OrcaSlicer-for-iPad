@@ -14,6 +14,7 @@ extension MainViewController: UIDropInteractionDelegate {
     /// `dropped` (T29 (c)): files dropped on the window load together as 2.5.1 Plater::load_files does on a drop (the
     /// first 3MF by Preferences "Load behaviour", which may ask `project_drop`); the tab follows the core's reply.
     func openExternal(_ urls: [URL], dropped: Bool = false) {
+        app.openedExternal = true
         let files = urls.filter { Self.openableExtensions.contains($0.pathExtension.lowercased()) }
         guard !files.isEmpty else {
             if let u = urls.first { app.report(EngineError(kind: "Open", message: "OrcaSlicer can't open \(u.lastPathComponent).")) }
@@ -23,7 +24,7 @@ extension MainViewController: UIDropInteractionDelegate {
         // in the preview (2.5.1 Plater::load_files -> load_gcode).
         let gcode = files.contains { Self.gcodeExtensions.contains($0.pathExtension.lowercased()) }
         if dropped || gcode { Task { await app.importFiles(files, dropped: true) }; return }
-        win.tab = .prepare
+        openTab(.prepare)
         let models = files.filter { $0.pathExtension.lowercased() != "3mf" }
         // A project replaces the open one, as Open Project does (the core asks about unsaved work); models join it.
         if let project = files.first(where: { $0.pathExtension.lowercased() == "3mf" }) {
@@ -84,7 +85,8 @@ extension MainViewController: UIDropInteractionDelegate {
 
     // MARK: Crash recovery
 
-    /// The previous session left an unsaved project: ask, as the desktop does at launch.
+    /// The previous session crashed and left an unsaved project: ask, as the desktop does at launch. One that iPadOS ended in
+    /// the background comes back without a question (AppModel.restoreLastSession).
     func observeRestore() {
         app.$restoreOffer.compactMap { $0 }.receive(on: DispatchQueue.main).sink { [weak self] offer in
             guard let self, self.isActiveWindow else { return }

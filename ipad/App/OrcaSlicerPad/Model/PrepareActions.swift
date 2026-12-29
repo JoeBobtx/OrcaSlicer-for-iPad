@@ -183,7 +183,8 @@ extension AppModel {
         Task {
             guard let extra = await shapeSizeArgs(shape) else { return }
             _ = await run(Cmd.selectionSet, ["items": [["obj": obj, "inst": -1, "vol": -1]]])
-            _ = await menuRun("add:\(type):\(shape)", extra)
+            // ObjectList::load_generic_subobject ends with switch_to_object, so the new part shows in the list.
+            if await menuRun("add:\(type):\(shape)", extra) != nil { objectsRequest.send() }
         }
     }
     /// T29: 2.5.1's PrimitiveSizeDialog before a shape is added: `object.shape_size {shape}`; with `dialog` the app

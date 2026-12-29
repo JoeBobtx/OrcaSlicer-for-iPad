@@ -374,7 +374,7 @@ struct AppMenuButton: UIViewRepresentable {
                 run.append(act)
             case .separator: flush()
             case .submenu(let t, let c): run.append(UIMenu(title: t, children: elements(c, actions)))
-            case .recent: run.append(MenuSpec.recentMenu())
+            case .recent: run.append(MenuSpec.recentMenu(actions))
             }
         }
         flush()

@@ -6,7 +6,9 @@
 #include <GLES3/gl3.h>
 #include <cmath>
 #include <deque>
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "Shaders.hpp"
@@ -83,10 +85,15 @@ struct State
     bool              hover_on{false};
     std::vector<ImRect> windows;   // the interactive windows of the last frame
 };
+// the state of the window this thread's calls are for; kept for good, as the windows are
 State &state()
 {
-    static State s;
-    return s;
+    static std::mutex m;
+    static std::unordered_map<const void *, std::unique_ptr<State>> all;
+    std::lock_guard<std::mutex> l(m);
+    std::unique_ptr<State> &s = all[Viewport::get().window_id()];
+    if (!s) s = std::make_unique<State>();
+    return *s;
 }
 
 void ensure_context(float scale)
@@ -271,6 +278,16 @@ bool ImGuiOverlay::hover(float x, float y, bool on)
     s.hover_x = on ? x : -1e6f;
     s.hover_y = on ? y : -1e6f;
     return changed;
+}
+
+void ImGuiOverlay::drop_input()
+{
+    State &s = state();
+    std::lock_guard<std::mutex> l(s.mutex);
+    s.input.clear();
+    s.windows.clear();
+    s.mouse_x = s.mouse_y = s.hover_x = s.hover_y = -1e6f;
+    s.mouse_down = s.capturing = s.hover_on = false;
 }
 
 bool ImGuiOverlay::over_window(float x, float y) const

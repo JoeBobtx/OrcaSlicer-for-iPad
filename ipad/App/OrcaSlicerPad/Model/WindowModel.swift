@@ -112,6 +112,27 @@ final class WindowModel: ObservableObject {
 
     func toggleSidebar() { sidebarShown.toggle() }
 
+    /// The sidebar's width as the user dragged it (its trailing edge: SidebarResizeHandle), kept for the next window
+    /// and launch; nil = the density's own width.
+    private(set) var sidebarUserWidth: CGFloat? = {
+        let w = UserDefaults.standard.double(forKey: WindowModel.sidebarWidthKey)
+        return w > 0 ? w : nil
+    }()
+    private static let sidebarWidthKey = "SidebarWidth"
+    static let sidebarMinWidth: CGFloat = 280
+    /// Half the window at most, so the 3D view keeps the larger part.
+    var sidebarMaxWidth: CGFloat { windowSize.width > 0 ? max(Self.sidebarMinWidth, min(560, (windowSize.width / 2).rounded())) : 560 }
+    func sidebarWidth(standard: CGFloat) -> CGFloat {
+        sidebarUserWidth.map { min(max($0, Self.sidebarMinWidth), sidebarMaxWidth) } ?? standard
+    }
+    /// A drag passes `save` at its end only; nil goes back to the density's width.
+    func setSidebarWidth(_ width: CGFloat?, save: Bool) {
+        sidebarUserWidth = width.map { min(max($0.rounded(), Self.sidebarMinWidth), sidebarMaxWidth) }
+        guard save else { return }
+        if let w = sidebarUserWidth { UserDefaults.standard.set(Double(w), forKey: Self.sidebarWidthKey) }
+        else { UserDefaults.standard.removeObject(forKey: Self.sidebarWidthKey) }
+    }
+
     private var pinKey: String { portraitShape ? "SidebarPinnedPortrait" : "SidebarPinnedLandscape" }
 
     func setPinned(_ on: Bool) {

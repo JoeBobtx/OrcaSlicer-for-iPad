@@ -547,6 +547,7 @@ final class AppModel: ObservableObject {
     private(set) var help: HelpModel!   // T43
     private var subscription: Engine.Subscription?
     private var mirrorTriggers: [AnyCancellable] = []
+    private var backgroundNotes: [AnyCancellable] = []
 
     // Presets (sidebar)
     @Published var printer: PresetItem?
@@ -732,7 +733,7 @@ final class AppModel: ObservableObject {
     @Published var hostDialog: [String: Any]?
     /// The printhost_browse event (Browse ... in the physical printer dialog).
     @Published var hostBrowse: [String: Any]?
-    /// project.restore_check found an unsaved project of an earlier session (the window asks).
+    /// project.restore_check found an unsaved project of an earlier session that ended in a crash (the window asks).
     @Published var restoreOffer: [String: Any]?
     /// T43: how the last `presets.migrate_legacy` call ended (by_user, ok, error), for the flow.
     private(set) var lastMigrate: (byUser: Bool, ok: Bool, error: String)?
@@ -768,9 +769,45 @@ final class AppModel: ObservableObject {
     }
     private var backupWritten: (() -> Void)?
 
-    /// A project opened meanwhile is asked about first; Cancel there keeps it (`canceled`), and the backup for the next start.
+    /// The app was in the background when its last run ended. iPadOS ends a suspended app to free memory without a word:
+    /// that is no crash. Read before this run becomes active, which clears it.
+    let closedInBackground = UserDefaults.standard.bool(forKey: AppModel.backgroundKey)
+    private static let backgroundKey = "app.inBackground"
+    func noteBackground(_ on: Bool) { UserDefaults.standard.set(on, forKey: Self.backgroundKey) }
+    /// A file from outside was opened in this run: at launch it wins over the last session's project.
+    var openedExternal = false
+
+    /// The last session's project, at start. Ended in the background, it comes back without a question, one without
+    /// unsaved changes too. After a crash the window asks about unsaved changes, as the desktop does.
+    func restoreLastSession(closedInBackground: Bool) async {
+        let silent = closedInBackground && !openedExternal
+        guard let r = try? await engine.call(Cmd.projectRestoreCheck, ["saved": silent]), JSON.bool(r, "available") else { return }
+        if silent { await restoreProject(silent: true) } else { restoreOffer = r }
+    }
+
+    /// The window's answer. A project opened meanwhile is asked about first; Cancel there keeps it (`canceled`), and the
+    /// backup for the next start.
     func restoreProject(_ yes: Bool) {
-        Task { if let r = await run(Cmd.projectRestore, ["restore": yes], busy: yes), yes { applyLoadReply(r) } }
+        Task { if yes { await restoreProject(silent: false) } else { _ = await run(Cmd.projectRestore, ["restore": false]) } }
+    }
+
+    private func restoreProject(silent: Bool) async {
+        guard let r = await run(Cmd.projectRestore, ["restore": true, "silent": silent], busy: true) else { return }
+        applyLoadReply(r)
+        let path = JSON.string(r, "document")
+        guard !JSON.bool(r, "canceled"), !path.isEmpty, let document = projectDocument(URL(fileURLWithPath: path)) else { return }
+        if let date = Self.documentDate(document), let last = lastDocumentDate, abs(date.timeIntervalSince(last)) < 0.01 {
+            openDocument = document   // Save writes the document the project came from, as before the app was ended
+        } else if silent, !JSON.bool(r, "dirty"), DriveFolder.exists(document) {
+            await openProject(document)   // changed since, on another device: nothing here is newer
+        }   // else changed or gone: Save asks before it replaces a file of that name
+    }
+
+    /// When the open project's document was last written, as this app read or wrote it; the last run's, read at launch.
+    private let lastDocumentDate = UserDefaults.standard.object(forKey: AppModel.documentDateKey) as? Date
+    static let documentDateKey = "app.openDocumentDate"
+    private static func documentDate(_ url: URL) -> Date? {
+        try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
     }
 
     /// printhost.test: the core answers with a `printhost_test` event (the mock answers at once).
@@ -935,6 +972,8 @@ final class AppModel: ObservableObject {
 
     let redraw = PassthroughSubject<Void, Never>()
     let tabRequest = PassthroughSubject<WindowModel.Tab, Never>()
+    /// ParamsPanel::switch_to_object: the window in use shows the Process panel's Objects side (the object list).
+    let objectsRequest = PassthroughSubject<Void, Never>()
     /// T25: the Speed Dial's runs (speed_dial_run, jump_to_option) for the main view controller.
     let speedDialRequest = PassthroughSubject<(String, [String: Any]), Never>()
 
@@ -957,6 +996,9 @@ final class AppModel: ObservableObject {
                 .sink { [weak self] cmd in if PresetMirror.isTrigger(cmd) { self?.mirror.schedule() } },
             drive.$root.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.mirror.schedule() },
         ]
+        backgroundNotes = [(UIApplication.didEnterBackgroundNotification, true), (UIApplication.didBecomeActiveNotification, false)].map { name, on in
+            NotificationCenter.default.publisher(for: name).sink { [weak self] _ in self?.noteBackground(on) }
+        }
     }
 
     var hasSelection: Bool { !selection.isEmpty }
@@ -1196,6 +1238,11 @@ final class AppModel: ObservableObject {
     /// The open project's own document is replaced; another file of that name only when the user says so.
     @discardableResult
     func saveProject(as name: String? = nil) async -> URL? {
+        // iPadOS must not end the app between the core's save and the document's: the project would count as saved
+        var id = UIBackgroundTaskIdentifier.invalid
+        let end = { if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid } }
+        id = UIApplication.shared.beginBackgroundTask(withName: "save project") { MainActor.assumeIsolated { end() } }
+        defer { end() }
         do {
             let folder = try drive.chosenFolder(.projects)
             guard let file = await projectFile(name ?? projectName) else { return nil }
@@ -1225,7 +1272,9 @@ final class AppModel: ObservableObject {
 
     /// The document in "Projects" the open project was read from or last saved to, which Save may replace without a
     /// question; nil for a new project and for one opened from anywhere else.
-    private(set) var openDocument: URL?
+    private(set) var openDocument: URL? {
+        didSet { UserDefaults.standard.set(openDocument.flatMap(Self.documentDate), forKey: Self.documentDateKey) }
+    }
 
     /// The name in "Projects" a project called `name` is saved under: its own document's, a free one, or the user's
     /// answer about the file that has it; nil = canceled.
@@ -1275,7 +1324,11 @@ final class AppModel: ObservableObject {
             else { args["recent"] = (drive.importedDocument(local.path) ?? url).path }
             if let r = await run(Cmd.projectLoad, args, busy: true) {
                 applyLoadReply(r)
-                if !JSON.bool(r, "canceled") { openDocument = projectDocument(url) }
+                if !JSON.bool(r, "canceled") {
+                    openDocument = projectDocument(url)
+                    // Plater::load_project ends with switch_to_object_if_has_object_configs.
+                    if objects.contains(where: { $0.settings > 0 || $0.parts.contains { $0.settings > 0 } }) { objectsRequest.send() }
+                }
             }
             await refreshRecent()
         } catch { report(error) }
@@ -1350,8 +1403,8 @@ final class AppModel: ObservableObject {
         } catch { log("core.info: \(error.localizedDescription)") }
         await refreshPresets()
         if let p = try? await engine.call(Cmd.projectState) { applyProject(p) }
-        // An unsaved project of an earlier session (not during scripted flows: their data is a test's).
-        if !ScriptedFlow.isRequested, let r = try? await engine.call(Cmd.projectRestoreCheck), JSON.bool(r, "available") { restoreOffer = r }
+        // The project of the last session (not during scripted flows: their data is a test's).
+        if !ScriptedFlow.isRequested { await restoreLastSession(closedInBackground: closedInBackground) }
         // T43: 2.5.1 GUI_App.cpp 1145 checks legacy user filament presets once at startup (silent when none). Not during scripted flows: t43-migrate calls it itself.
         if !ScriptedFlow.isRequested { Task { await migrateLegacyPresets(byUser: false) } }
         if firstRun, !engine.isMock, !ScriptedFlow.isRequested { help.firstStart.send() }

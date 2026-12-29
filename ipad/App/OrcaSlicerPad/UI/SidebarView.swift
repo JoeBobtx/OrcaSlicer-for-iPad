@@ -2,7 +2,8 @@ import SwiftUI
 
 /// The desktop's plater sidebar in the Mac order (Plater.cpp + ParamsPanel.cpp):
 ///   Printer (preset, plate type, nozzle) · Filament (slots) · Process (title with
-///   Global/Objects and Advanced) · the object list · the process preset and its settings tabs.
+///   Global/Objects and Advanced), then under Global the process preset and its settings tabs, under
+///   Objects the object list and the selected object's own settings (Sidebar::show_object_list).
 /// Orca's own icons; rows follow the touch/Mac density. The same view is pinned (wide), slides
 /// over the canvas (medium) or fills a sheet (compact): fold, never reorder.
 struct SidebarView: View {
@@ -23,19 +24,26 @@ struct SidebarView: View {
     var body: some View {
         let d = density.current
         ScrollViewReader { proxy in
+        GeometryReader { column in
         ScrollView {
             VStack(spacing: 0) {
                 printerSection(d)
                 filamentSection(d)
                 processHeader(d)
-                objectList(d)
-                heightRangesPanel(d)
-                cutConnectorsPanel(d)
-                if win.processObjectsMode { objectSettingsPanel(d) } else { processSettings(d) }
+                // ParamsPanel::set_active_tab: the search bar, the list and the height ranges show under Objects only.
+                if win.processObjectsMode {
+                    objectList(d)
+                    heightRangesPanel(d)
+                    cutConnectorsPanel(d)
+                    objectSettingsPanel(d)
+                } else {
+                    processSettings(d)
+                }
                 folderFooter(d)
             }
-            // Exactly the column's width: a wide field can't widen (and clip) the whole sidebar.
-            .containerRelativeFrame(.horizontal)
+            // Exactly the column's width: a wide field can't widen (and clip) the whole sidebar. Not
+            // containerRelativeFrame: that kept its first width when the user drags the sidebar's edge (D55).
+            .frame(width: column.size.width)
         }
         // T37: a search pick's row into view (its group unfolds first, so wait a layout pass).
         .onChange(of: win.listJump) { _, j in
@@ -55,6 +63,7 @@ struct SidebarView: View {
                 try? await Task.sleep(for: .milliseconds(350))
                 withAnimation { proxy.scrollTo("opt-\(j.key)", anchor: .center) }
             }
+        }
         }
         }
         // No bar sits above the docked sidebar, so no top scroll-edge blur (iOS 26).
@@ -354,12 +363,12 @@ struct SidebarView: View {
     // MARK: Process title (ParamsPanel's top panel)
 
     /// The title and its three controls are wider than the 320 pt column at the normal size: the segments get narrower
-    /// first, then (large text) the word goes and the icon stays.
+    /// first, then (large text, a narrow sidebar) the word goes and the icon stays.
     private func processHeader(_ d: Density) -> some View {
         ViewThatFits(in: .horizontal) {
             processHeaderRow(d, title: true, segments: d.isMac ? 120 : 140, spacing: 8)
-            processHeaderRow(d, title: true, segments: 112, spacing: 5)
-            processHeaderRow(d, title: false, segments: 112, spacing: 5)
+            processHeaderRow(d, title: true, segments: d.isMac ? 112 : 124, spacing: 5)
+            processHeaderRow(d, title: false, segments: d.isMac ? 112 : 124, spacing: 5)   // under 124 pt "Objects" is cut short
         }
         .padding(.horizontal, d.pad).frame(maxWidth: .infinity).frame(height: d.sectionHeader)
         .background(Theme.sectionHeader)

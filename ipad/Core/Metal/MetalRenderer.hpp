@@ -37,6 +37,7 @@ public:
     bool   last_more() const;   // tests: whether the last frame asked for another, as drawFrame returns it
     double last_gpu_ms() const;
     size_t last_segments() const;
+    bool   last_preview() const;    // it drew the toolpaths, not the objects
     size_t last_options() const;    // the marks: seams, retractions, filament changes...
     size_t last_fresh_segments() const;   // T85: those that the last frame saw and had not drawn from the frame before's list
     std::string path_diagnostics() const;   // tests: where the toolpath segments are

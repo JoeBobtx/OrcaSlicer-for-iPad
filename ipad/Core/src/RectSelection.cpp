@@ -28,7 +28,7 @@ namespace orca {
 std::vector<Viewport::RectHit> Viewport::rect_pick(double left, double top, double right, double bottom)
 {
     std::vector<RectHit> out;
-    if (m_preview) return out;   // Preview has no object picking (m_picking_enabled)
+    if (win().preview) return out;   // Preview has no object picking (m_picking_enabled)
     snapshot();   // round 6: the copy follows the model first (selection.rect holds the engine lock), as pick() does
     const Camera cam = camera();
     left = std::max(left, 0.0), top = std::max(top, 0.0);

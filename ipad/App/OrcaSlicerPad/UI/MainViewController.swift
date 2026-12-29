@@ -109,6 +109,7 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        watchActiveWindow()
         watchDialogs()
         app.design.host = self
         app.shapeSizeAsk = { [weak self] r in
@@ -125,12 +126,6 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
         app.askExistingFile = { [weak self] names, folder in await self?.askExistingFile(names, in: folder) ?? .keepBoth }
         view.backgroundColor = UIColor(Theme.canvasBackground)
         canvas.attach(viewport: EngineFactory.makeViewport(for: app.engine), app: app, actions: actions)
-        // T42: File > Recent files reads the core's recent list and opens a pick as Home's card does.
-        MenuSpec.recentItems = { [weak self] in self?.app.recentItems ?? [] }
-        MenuSpec.openRecent = { [weak self] path in
-            guard let self else { return }
-            Task { await self.openRecentFromHome(path) }
-        }
         // T37: the modifiers held with a touch or click (the object list's ⌘ / ⇧ taps); passive, it never recognises.
         view.addGestureRecognizer(TouchModifiers.Recognizer())
 
@@ -148,12 +143,11 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
         s.displayModeButtonVisibility = .never     // Orca's collapse button is in the canvas toolbar
         s.presentsWithGesture = true
         s.primaryBackgroundStyle = .none
-        s.preferredPrimaryColumnWidth = density.sidebarWidth
-        s.minimumPrimaryColumnWidth = 300
-        s.maximumPrimaryColumnWidth = 360
+        setColumnWidth(s, sidebarWidth)
         split = s
         sidebar.navigationController?.setNavigationBarHidden(true, animated: false)
         embed(s)
+        sidebarHandle.attach(to: s.view, in: view, main: self)   // over the split view, under the top bar and the other tabs' pages
 
         topBackground.backgroundColor = UIColor(Theme.topBar)
         topBackground.translatesAutoresizingMaskIntoConstraints = false
@@ -208,6 +202,8 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
         if win.setSize(size) {
             log("window \(Int(size.width))×\(Int(size.height)) pt: \(win.tier) tier\(win.portraitShape ? ", portrait shape" : "")")
             applyLayout(animated: false)
+        } else if split?.preferredPrimaryColumnWidth != sidebarWidth {
+            applyLayout(animated: false)   // half of a narrower window is less than the user's width
         }
     }
 
@@ -272,7 +268,8 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
             .sink { [weak self] in self?.updateWindowTitle($0, dirty: $1) }.store(in: &cancellables)
         app.redraw.sink { [weak self] in self?.canvas.setNeedsRedraw() }.store(in: &cancellables)
         app.$viewOptions.sink { [weak self] o in self?.canvas.applyGraphics(o["graphics"] as? [String: Any] ?? [:]) }.store(in: &cancellables)
-        app.tabRequest.sink { [weak self] in self?.win.tab = $0 }.store(in: &cancellables)
+        app.tabRequest.sink { [weak self] in if let self, self.isActiveWindow { self.openTab($0) } }.store(in: &cancellables)
+        app.objectsRequest.sink { [weak self] in if let self, self.isActiveWindow { self.win.processObjectsMode = true } }.store(in: &cancellables)
         app.plugins.request.sink { [weak self] in self?.pluginEvent($0.0, $0.1) }.store(in: &cancellables)   // T78
         app.plugins.$progress.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] in self?.showPluginProgress($0) }.store(in: &cancellables)
         app.plugins.$pages.dropFirst().sink { [weak self] in self?.pluginPagesChanged($0) }.store(in: &cancellables)
@@ -291,13 +288,14 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
             else if s.state == "failed" { self.allPlatesStatsPending = false }
         }.store(in: &cancellables)
         app.$slice.removeDuplicates().sink { [weak self] s in
-            // The desktop switches to Preview when a slice finishes.
-            if s == .done, let self, self.isActiveWindow, self.win.tab == .prepare { self.win.tab = .preview }
+            // The desktop switches to Preview when a slice finishes (not when another window shows it already).
+            if s == .done, let self, self.isActiveWindow, self.win.tab == .prepare { self.openTab(.preview) }
         }.store(in: &cancellables)
         // A window that is not key (another Stage Manager window is active) draws at a low rate.
         for (name, key) in [(UIWindow.didBecomeKeyNotification, true), (UIWindow.didResignKeyNotification, false)] {
             NotificationCenter.default.publisher(for: name).sink { [weak self] n in
                 guard let self, (n.object as? UIWindow) === self.view.window else { return }
+                if key { self.markActiveWindow() }
                 self.canvas.setKeyWindow(key)
             }.store(in: &cancellables)
         }
@@ -310,10 +308,11 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
         defer { applyingLayout = false }
         let canvasTab = win.isCanvasTab
         topBarHeight.constant = density.topBar
-        if s.preferredPrimaryColumnWidth != density.sidebarWidth {
+        let width = sidebarWidth
+        if s.preferredPrimaryColumnWidth != width {
             // A new width alone (touch 320 ↔ Mac 300) left the shown column at its old width,
             // slid left under the canvas: the sidebar's left edge was cut off. Lay it out again.
-            s.preferredPrimaryColumnWidth = density.sidebarWidth
+            setColumnWidth(s, width)
             s.view.setNeedsLayout()
             s.view.layoutIfNeeded()
         }
@@ -322,23 +321,50 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
         canvasController.refreshToolbar()
         // The sidebar column has a bar (title + Done) only as the collapsed layout's sidebar page.
         sidebarController.navigationController?.setNavigationBarHidden(!s.isCollapsed, animated: false)
+        sidebarHandle.isHidden = s.isCollapsed || !canvasTab
         guard !s.isCollapsed else { setCanvasOverlayInset(0); return }
         let tile = win.tier == .wide || win.sidebarPinned
         s.preferredSplitBehavior = tile ? .tile : .overlay
         let mode: UISplitViewController.DisplayMode =
             win.sidebarShown && canvasTab ? (tile ? .oneBesideSecondary : .oneOverSecondary) : .secondaryOnly
-        let inset = mode == .oneOverSecondary ? density.sidebarWidth : 0
-        guard s.preferredDisplayMode != mode || s.displayMode != mode else { setCanvasOverlayInset(inset); return }
+        let inset = mode == .oneOverSecondary ? width : 0
+        guard s.preferredDisplayMode != mode || s.displayMode != mode else {
+            setCanvasOverlayInset(inset)
+            sidebarHandle.place(edge: width, shown: mode != .secondaryOnly)
+            return
+        }
         if animated {
             UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
                 s.preferredDisplayMode = mode
                 self.setCanvasOverlayInset(inset)
+                self.sidebarHandle.place(edge: width, shown: mode != .secondaryOnly)
             }
         } else {
             s.preferredDisplayMode = mode
             setCanvasOverlayInset(inset)
+            sidebarHandle.place(edge: width, shown: mode != .secondaryOnly)
         }
         canvas.setNeedsRedraw()
+    }
+
+    /// The sidebar's width in this window: the user's own, else the density's (320 pt touch, 300 pt Mac).
+    var sidebarWidth: CGFloat { win.sidebarWidth(standard: density.sidebarWidth) }
+    let sidebarHandle = SidebarResizeHandle()
+
+    /// The handle's drag, double tap (nil: the standard width) and accessibility steps.
+    func resizeSidebar(_ width: CGFloat?, save: Bool) {
+        win.setSidebarWidth(width, save: save)
+        applyLayout(animated: false)
+        if save { log("sidebar width \(Int(sidebarWidth)) pt\(width == nil ? " (standard)" : "")") }
+    }
+
+    /// The column at exactly this width: the system's own divider has no range left, only the handle resizes.
+    private func setColumnWidth(_ s: UISplitViewController, _ width: CGFloat) {
+        s.minimumPrimaryColumnWidth = min(width, s.minimumPrimaryColumnWidth)
+        s.maximumPrimaryColumnWidth = max(width, s.maximumPrimaryColumnWidth)
+        s.preferredPrimaryColumnWidth = width
+        s.minimumPrimaryColumnWidth = width
+        s.maximumPrimaryColumnWidth = width
     }
 
     /// The unpinned sidebar slides over the canvas (portrait, medium tier) and covered the left of
@@ -386,6 +412,9 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
             self?.split?.show(.secondary)
         })
         sidebarController.navigationController?.setNavigationBarHidden(false, animated: false)
+        // A drag on the 3D view that moves no camera (right button set to None) must not go back to the sidebar page:
+        // only the edge swipe and the toolbar's button do.
+        sidebarController.navigationController?.interactiveContentPopGestureRecognizer?.isEnabled = false
         canvasController.refreshToolbar()
     }
 
@@ -401,11 +430,6 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
         guard !applyingLayout, !svc.isCollapsed else { return }
         let shown = displayMode != .secondaryOnly
         if shown != win.sidebarShown { DispatchQueue.main.async { self.win.sidebarShown = shown } }
-    }
-
-    var isActiveWindow: Bool {
-        guard let w = view.window else { return false }
-        return w.isKeyWindow || UIApplication.shared.connectedScenes.count == 1
     }
 
     // MARK: Alerts
@@ -438,7 +462,7 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
         if JSON.string(r, "action") == "open" { perform(.openProject); return }   // T44: no path: the Open dialog
         guard JSON.string(r, "action") == "open_recent" else { return }
         let target = JSON.string(r, "path", path)
-        win.tab = .prepare
+        openTab(.prepare)
         await app.openRecentPath(target)   // T29 (c): the core asks the save question
     }
 
@@ -546,7 +570,7 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
             guard !picked.isEmpty else { return }
             Task {
                 try? await Task.sleep(for: .milliseconds(400))
-                self.win.tab = .prepare
+                self.openTab(.prepare)
                 _ = await self.app.run(Cmd.zipExtract, ["path": url.path, "entries": picked], busy: true)
             }
         }, id: "archivePreview")
@@ -698,7 +722,7 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
                 app.toast("Folder: \(app.drive.displayPath)")
             } catch { app.report(EngineError(kind: "Folder", message: error.localizedDescription)) }
         } else if let files = importable(urls) {
-            win.tab = .prepare
+            openTab(.prepare)
             Task { await app.importFiles(files, asImport: true) }
         }
         pickerPurpose = nil
@@ -738,6 +762,15 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
             case .showBeltRaw: command.state = app.preview.beltDesigned == false ? .on : .off
             default: command.state = a.viewKey.map { JSON.bool(o, $0) } == true ? .on : .off
             }
+        }
+    }
+
+    /// The menu bar's File > Recent files: the bar belongs to every window, so the one in use fills it and opens the pick.
+    override func provider(for element: UIDeferredMenuElement) -> UIDeferredMenuElement.Provider? {
+        guard element.identifier == MenuSpec.recentID else { return super.provider(for: element) }
+        return UIDeferredMenuElement.Provider { [weak self] done in
+            guard let self, !self.dialogHasKeys else { return done([]) }
+            done(MenuSpec.recentActions(self.actions))
         }
     }
 
@@ -801,6 +834,7 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
     }
 
     func perform(_ a: MenuAction) {
+        markActiveWindow()
         guard isEnabled(a) else { return }
         switch a {
         case .about: showAbout()
@@ -1709,7 +1743,11 @@ final class MainViewController: UIViewController, UIDocumentPickerDelegate, UISp
             case "clone": handleMenuResult(result, "clone")     // Cmd+K: menu.run clone's CloneDialog
             case "reload": handleMenuResult(result, "reload")   // Cmd+Shift+R
             case "rename":                                       // F2: the row's name in place, then object.rename
-                if let row = result["row"] as? [String: Any] { app.renamingRow = ListRow(row) }
+                if let row = result["row"] as? [String: Any] {
+                    win.processObjectsMode = true   // the list shows under Objects only
+                    win.sidebarShown = true
+                    app.renamingRow = ListRow(row)
+                }
             default: break
             }
         }
