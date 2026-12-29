@@ -4,7 +4,7 @@ import UIKit
 /// either (camera, size, key window, a model opened, a new slice from either window), and so do the tabs swapped. With one
 /// window left, a finished slice opens Preview as before. FLOW_ONLY=t87.
 extension ScriptedFlow {
-    static let t87Steps = ["t87-open", "t87-redraws", "t87-swap", "t87-one"]
+    static let t87Steps = ["t87-open", "t87-redraws", "t87-swap", "t87-close", "t87-one"]
 
     static func partCT87(_ vc: MainViewController) async {
         guard t87Steps.contains(where: { want($0) }) else { return }
@@ -109,11 +109,25 @@ extension ScriptedFlow {
         let again = await shown()
         check("t87-swap", swapped == "OPOP" && again == "OPOP", "first on Prepare, second on Preview: \(swapped), after both cameras moved \(again)")
         await screen("t87-swap")
+        func toFront(_ s: UIWindowScene?) {
+            if let s { UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: s.session)) { log("t87 front: \($0.localizedDescription)") } }
+        }
+        // D58: each zoomed in close. The two windows lie over each other, so each comes to the front for its screenshots;
+        // measured left of the middle, where two of the cubes meet
+        if both && wantsScreens {
+            var close: [Double] = []
+            for (c, s, name) in [(vc.canvas, front, "t87-close-prepare"), (second.canvas, scene, "t87-close-preview")] {
+                toFront(s); try? await Task.sleep(for: .seconds(2))
+                close.append(await filled(c, name, x: 0.27))
+            }
+            check("t87-close", close.allSatisfy { $0 > 0.9 },
+                  "zoomed in close, the model fills \(close.map { String(format: "%.3f", $0) }) of the first window (Prepare) and the second (Preview)")
+        } else { check("t87-close", !both, both ? "no screenshots" : "one window on screen: t88 checks it") }
         MainViewController.testAllOnScreen = false
         // the first window in front before the second closes, else iPadOS suspends the app
-        if let front { UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest(session: front.session)) { log("t87 front: \($0.localizedDescription)") } }
+        toFront(front)
         _ = await wait(8) { front?.activationState == .foregroundActive }
-        UIApplication.shared.requestSceneSessionDestruction(scene.session, options: nil)
+        UIApplication.shared.requestSceneSessionDestruction(scene.session, options: nil) { log("t87 close: \($0.localizedDescription)") }
         let closed = await wait(10) { others().count == before }
         // the closed window's controller is still held here, with the tab it had
         let gone = "the other closed \(closed), its scene \(UIApplication.shared.connectedScenes.contains(scene) ? "still connected" : "gone"), state \(scene.activationState.rawValue), tab \(second.win.tab.rawValue)"

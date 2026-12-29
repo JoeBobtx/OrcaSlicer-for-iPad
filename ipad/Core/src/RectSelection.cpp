@@ -47,8 +47,8 @@ std::vector<Viewport::RectHit> Viewport::rect_pick(double left, double top, doub
         std::lock_guard<std::mutex> l(m_scene_mutex);
         vols = m_volumes;
     }
-    // the draw's projection (Viewport::draw / MetalRenderer): near max(1, distance / 100), far 4 distance + 2000
-    const Eigen::Matrix4d vp = cam.projection(std::max(1.0, cam.distance * 0.01), cam.distance * 4 + 2000) * cam.view();
+    // the draw's projection (Viewport::draw / MetalRenderer): between Camera::near_z and far_z
+    const Eigen::Matrix4d vp = cam.projection(cam.near_z(), cam.far_z()) * cam.view();
     // focus mode (_update_inactive_plates_visibility): the hidden objects are not rendered for picking either
     const bool focus = m_focus_mode;
     const BoundingBoxf3 focus_box = m_current_plate_box;

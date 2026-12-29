@@ -1285,9 +1285,9 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
         vp.resize(w, h);
         cam = vp.camera();
     }
-    const double far_z = cam.distance * 4 + 2000;
+    const double near_z = cam.near_z(), far_z = cam.far_z();
     const Eigen::Matrix4f view = cam.view().cast<float>();
-    const Eigen::Matrix4f proj = gl_to_metal_depth() * cam.projection(std::max(1.0, cam.distance * 0.01), far_z).cast<float>();
+    const Eigen::Matrix4f proj = gl_to_metal_depth() * cam.projection(near_z, far_z).cast<float>();
     id<MTLBuffer> fb = frame_ring[frame_index];
     frame_index = (frame_index + 1) % kFramesInFlight;
     FrameUniforms *fu = (FrameUniforms *) fb.contents;
@@ -1622,7 +1622,7 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
         const Eigen::Vector3f up = (view.block<3, 3>(0, 0) * Eigen::Vector3f::UnitZ()).normalized();
         su.up_view = simd_make_float4(up.x(), up.y(), up.z(), 0.f);
         su.inv_tex_size = simd_make_float2(1.f / float(target.width), 1.f / float(target.height));
-        su.z_far = float(far_z);
+        su.z_far = float(cam.frustrum().far_z);   // Camera::get_far_z: sets the occlusion radius
         su.pad = 0.f;
         [ce setRenderPipelineState:ssao_pso];
         [ce setFragmentBytes:&su length:sizeof su atIndex:0];
@@ -1859,7 +1859,7 @@ bool MetalRenderer::Impl::encode(id<MTLCommandBuffer> cmd, MTLRenderPassDescript
             [enc setDepthStencilState:depth_read];
             [enc setCullMode:MTLCullModeBack];
             [enc setDepthBias:-1.f slopeScale:-1.f clamp:0.f];
-            const OutlineUniforms ou{simd_make_float2(float(w), float(h)), float(std::max(1.0, cam.distance * 0.01)), float(far_z)};
+            const OutlineUniforms ou{simd_make_float2(float(w), float(h)), float(near_z), float(far_z)};
             [enc setFragmentBytes:&ou length:sizeof ou atIndex:3];
             [enc setFragmentTexture:outline_depth atIndex:0];
             for (const OutlineItem &it : outlined) {

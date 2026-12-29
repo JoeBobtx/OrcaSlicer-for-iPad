@@ -65,7 +65,7 @@ void Camera::set(const orca::Camera &c)
     m_type     = c.ortho ? EType::Ortho : EType::Perspective;
     m_viewport = {{0, 0, std::max(1, int(std::lround(c.width / s_k))), std::max(1, int(std::lround(c.height / s_k)))}};
     m_view.matrix()       = c.view();
-    m_projection.matrix() = c.projection(c.near_z(), c.distance * 4 + 2000);
+    m_projection.matrix() = c.projection(c.near_z(), c.far_z());
     m_zoom     = m_viewport[3] / (2 * c.distance * std::tan(c.fov * M_PI / 360));
     m_position = c.eye();
     m_target   = c.target;
@@ -79,7 +79,7 @@ Linef3 GLCanvas3D::mouse_ray(const Point &pos)
     Vec3d o, d;
     s_cam.ray(pos.x() * s_k, pos.y() * s_k, o, d);
     d.normalize();
-    const double reach = s_cam.distance * 4 + 2000;
+    const double reach = s_cam.far_z();
     if (s_cam.ortho) o -= d * reach;   // our orthographic rays start in the eye's plane, inside a body near the eye
     return Linef3(o, o + d * 2 * reach);
 }

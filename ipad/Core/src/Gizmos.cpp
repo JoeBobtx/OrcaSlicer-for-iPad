@@ -567,19 +567,18 @@ void Gizmos::render(const std::vector<RenderVolume> &vols, unsigned revision, co
 // dragging
 
 // GLGizmoCut3D::process_cut_line: MeshRaycaster::line_from_mouse_pos starts on the desktop camera's near plane, then
-// `pt += dir` (a unit on, so it is not clipped). The desktop eye stays ~1000 mm out and zooms; ours dollies, so the point
-// goes on the plane the same fraction of the way to the target (Camera::desktop_near_ratio): the line's length, which
-// must reach 3 mm, then scales with the drawn pixels as on the desktop. The plane through the eye and the line is the
-// same at any depth.
+// `pt += dir` (a unit on, so it is not clipped). Our own near plane is nearer the eye (Camera::near_z), so the point goes
+// on the desktop's: the line's length, which must reach 3 mm, then scales with the drawn pixels as on the desktop. The
+// plane through the eye and the line is the same at any depth.
 static Vec3d cut_line_point(const Camera &cam, double px, double py, Vec3d &dir)
 {
     Vec3d o, d;
     cam.ray(px, py, o, d);
     dir = d.normalized();
     if (cam.ortho) return o + dir;
-    const Vec3d  e = cam.eye(), f = (cam.target - e).normalized();
-    const double depth = cam.desktop_near_ratio() * cam.distance;
-    return e + dir * (depth / std::max(1e-9, dir.dot(f))) + dir;
+    const Camera::Frustrum f = cam.desktop_frustrum();
+    const double depth = f.near_z / f.distance * cam.eye_distance();   // the same share of the way to the target
+    return cam.eye() + dir * (depth / std::max(1e-9, dir.dot(-cam.to_eye()))) + dir;
 }
 
 static Vec2d project(const Camera &cam, const Vec3d &w)

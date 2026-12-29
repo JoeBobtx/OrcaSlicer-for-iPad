@@ -64,12 +64,14 @@ void assemble_note_frame(bool more);
 
 static double rad(double d) { return d * M_PI / 180.; }
 
-Vec3d Camera::eye() const
+Vec3d Camera::to_eye() const
 {
     double ce = std::cos(rad(elevation)), se = std::sin(rad(elevation));
     double ca = std::cos(rad(azimuth)), sa = std::sin(rad(azimuth));
-    return target + distance * Vec3d(sa * ce, -ca * ce, se);
+    return Vec3d(sa * ce, -ca * ce, se);
 }
+
+Vec3d Camera::eye() const { return target + eye_distance() * to_eye(); }
 
 Eigen::Matrix4d Camera::view() const
 {
@@ -115,12 +117,12 @@ Eigen::Matrix4d Camera::projection(double n, double f) const
 {
     Eigen::Matrix4d p = Eigen::Matrix4d::Zero();
     double aspect = double(width) / std::max(1, height);
+    double h = distance * std::tan(rad(fov) / 2), w = h * aspect;   // on the target's plane, in both cameras
     if (ortho) {
-        double h = distance * std::tan(rad(fov) / 2), w = h * aspect;
         p(0, 0) = 1 / w; p(1, 1) = 1 / h; p(2, 2) = -2 / (f - n); p(2, 3) = -(f + n) / (f - n); p(3, 3) = 1;
     } else {
-        double t = 1. / std::tan(rad(fov) / 2);
-        p(0, 0) = t / aspect; p(1, 1) = t; p(2, 2) = -(f + n) / (f - n); p(2, 3) = -2 * f * n / (f - n); p(3, 2) = -1;
+        const double e = eye_distance();
+        p(0, 0) = e / w; p(1, 1) = e / h; p(2, 2) = -(f + n) / (f - n); p(2, 3) = -2 * f * n / (f - n); p(3, 2) = -1;
     }
     return p;
 }
@@ -130,26 +132,40 @@ void Camera::ray(double px, double py, Vec3d &origin, Vec3d &dir) const
     double aspect = double(width) / std::max(1, height);
     double nx = 2 * px / width - 1, ny = 1 - 2 * py / height;
     Eigen::Matrix4d vinv = view().inverse();
+    double h = distance * std::tan(rad(fov) / 2), w = h * aspect;
     if (ortho) {
-        double h = distance * std::tan(rad(fov) / 2), w = h * aspect;
         origin = (vinv * Eigen::Vector4d(nx * w, ny * h, 0, 1)).head<3>();
         dir = (vinv.block<3, 3>(0, 0) * Vec3d(0, 0, -1)).normalized();
     } else {
         // igl::unproject of screen z = 0: the point on the near plane, the direction away from the eye
-        double t = std::tan(rad(fov) / 2);
-        const Vec3d v = vinv.block<3, 3>(0, 0) * Vec3d(nx * t * aspect, ny * t, -1);   // view depth 1
+        const double e = eye_distance();
+        const Vec3d v = vinv.block<3, 3>(0, 0) * Vec3d(nx * w / e, ny * h / e, -1);   // view depth 1
         origin = eye() + v * near_z();
         dir = v.normalized();
     }
 }
 
-double Camera::near_z() const { return std::max(1.0, distance * 0.01); }   // the renderers' projection(near, far)
+double Camera::eye_distance() const { return frustrum().distance; }
+// never nearer than the desktop's own minimum (FrustrumMinNearZ): a nearer plane leaves too few depth steps for SSAO's normals
+// when many plates put the eye far out
+double Camera::near_z() const { return std::max(100.0, 0.25 * frustrum().near_z); }
+double Camera::far_z() const { return frustrum().far_z + 2000.0; }
 
-double Camera::desktop_near_ratio() const
+Camera::Frustrum Camera::frustrum() const
+{
+    Frustrum f = desktop_frustrum();
+    const double back = std::max(0.0, distance - f.distance);
+    f.near_z += back;
+    f.far_z += back;
+    f.distance += back;
+    return f;
+}
+
+Camera::Frustrum Camera::desktop_frustrum() const
 {
     // Camera::FrustrumZMargin 10, FrustrumMinZRange 50, FrustrumMinNearZ 100; DefaultDistance 1000
     double     dist = 1000.0;
-    const Vec3d f = (target - eye()).normalized();
+    const Vec3d f = -to_eye();
     double near_d = DBL_MAX, far_d = -DBL_MAX;
     const BoundingBoxf3 box = scene.defined ? scene : BoundingBoxf3(target, target);
     for (int k = 0; k < 8; ++k) {
@@ -167,9 +183,10 @@ double Camera::desktop_near_ratio() const
     }
     if (near_d < 100.0) {   // set_distance(m_distance + delta): the eye moves back
         dist += 100.0 - near_d;
+        far_d += 100.0 - near_d;
         near_d = 100.0;
     }
-    return near_d / dist;
+    return {near_d, far_d, dist};
 }
 
 // -------------------------------------------------------------------------------------------------------------------
@@ -1281,8 +1298,8 @@ void Viewport::draw_volumes(const Eigen::Matrix4f &view, const Eigen::Matrix4f &
     auto U = [prog](const char *n) { return glGetUniformLocation(prog, n); };
     const Camera cam = camera();
     glUniformMatrix4fv(U("projection_matrix"), 1, GL_FALSE, proj.data());
-    glUniform1f(U("z_far"), float(cam.distance * 4 + 2000));
-    glUniform1f(U("z_near"), float(std::max(1.0, cam.distance * 0.01)));
+    glUniform1f(U("z_far"), float(cam.far_z()));
+    glUniform1f(U("z_near"), float(cam.near_z()));
     rv.set_object_uniforms(prog, win().preview, view);
     glUniform1i(U("is_outline"), 0);
     glUniform1i(U("use_environment_tex"), 0);
@@ -1538,8 +1555,8 @@ bool Viewport::draw()
     if (dark) glClearColor(0.329f, 0.329f, 0.353f, 1.f); else glClearColor(0.906f, 0.906f, 0.906f, 1.f);
     Realistic::get().begin_scene(win().preview, cam.width, cam.height);   // _render_ssao_pass reads the scene back
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    double far_z = cam.distance * 4 + 2000;
-    Eigen::Matrix4f view = cam.view().cast<float>(), proj = cam.projection(std::max(1.0, cam.distance * 0.01), far_z).cast<float>();
+    const double far_z = cam.far_z();
+    Eigen::Matrix4f view = cam.view().cast<float>(), proj = cam.projection(cam.near_z(), far_z).cast<float>();
     Eigen::Matrix4f vp = proj * view;
     glEnable(GL_DEPTH_TEST);
     if (win().preview) Preview::get().update();
@@ -1757,7 +1774,7 @@ bool Viewport::reveal_selection(double top, double bottom, double share)
         std::lock_guard<std::mutex> l(m_cam_mutex);
         if (win().cam.width < 1 || win().cam.height < 1) return false;
         auto extent = [&](Vec2d &lo, Vec2d &hi) {
-            const Eigen::Matrix4d vp = win().cam.projection(std::max(1.0, win().cam.distance * 0.01), win().cam.distance * 4 + 2000) * win().cam.view();
+            const Eigen::Matrix4d vp = win().cam.projection(win().cam.near_z(), win().cam.far_z()) * win().cam.view();
             lo = Vec2d(1e9, 1e9);
             hi = -lo;
             for (int i = 0; i < 8; ++i) {
@@ -2262,7 +2279,7 @@ std::vector<Viewport::ObjectLabel> Viewport::object_labels(const Camera &cam)
     if (!m_show_labels || win().preview || !Gizmos::get().active().empty() || Painter::get().active()) return out;
     Plater &p = Plater::get();
     if (p.current_plate < 0 || p.current_plate >= int(p.plates.size())) return out;
-    const Eigen::Matrix4d vp = cam.projection(std::max(1.0, cam.distance * 0.01), cam.distance * 4 + 2000) * cam.view();
+    const Eigen::Matrix4d vp = cam.projection(cam.near_z(), cam.far_z()) * cam.view();
     const Eigen::Matrix4d view = cam.view();
     struct Owner { ObjectLabel l; double eye_z; };
     std::vector<Owner> owners;
@@ -2306,7 +2323,7 @@ std::vector<Viewport::ObjectLabel> Viewport::object_labels(const Camera &cam)
 nlohmann::json Viewport::overlay()
 {
     Camera cam = camera();
-    Eigen::Matrix4d vp = cam.projection(std::max(1.0, cam.distance * 0.01), cam.distance * 4 + 2000) * cam.view();
+    Eigen::Matrix4d vp = cam.projection(cam.near_z(), cam.far_z()) * cam.view();
     auto project = [&](const Vec3d &w) {
         Eigen::Vector4d c = vp * Eigen::Vector4d(w.x(), w.y(), w.z(), 1.0);
         if (c.w() <= 0) return nlohmann::json(nullptr);

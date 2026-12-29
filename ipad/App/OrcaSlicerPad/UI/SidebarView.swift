@@ -205,24 +205,22 @@ struct SidebarView: View {
 
     // MARK: Filament
 
-    private func filamentSection(_ d: Density) -> some View {
-        VStack(spacing: 0) {
-            header("Filament", "filament", d) {
-                // T38: 2.5.1's m_flushing_volume_btn, shown on a SEMM/BBL printer with 2+ filaments; Confirm style, or
-                // Regular with an orange border once the volumes differ from the calculated ones (set_flushing_volume_warning).
-                if app.filamentArea.editMenu {
-                    let warn = app.filamentArea.flushModified
-                    Button { win.flushingVolumes = true } label: {
-                        Text("Flushing volumes").font(.system(size: d.smallFont, weight: .medium)).lineLimit(1)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .foregroundStyle(warn ? Color.primary : Color.white)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(warn ? Color(uiColor: .secondarySystemBackground) : Theme.accent))
-                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(warn ? Color(red: 1, green: 0x6F / 255.0, blue: 0) : .clear, lineWidth: 1.5))
-                    }
-                    .buttonStyle(.pointer).fixedSize()
-                    .accessibilityValue(warn ? "modified" : "")
-                    .flowTarget("flushing-button") { win.flushingVolumes = true }
-                }
+    /// The Filament title bar. With "Flushing volumes" and every icon it is wider than the standard column: the button then
+    /// takes a second line of the same band, and in the narrowest column the icons also stand closer together.
+    private func filamentHeader(_ d: Density) -> some View {
+        ViewThatFits(in: .horizontal) {
+            filamentHeader(d, gap: 8, flushingBelow: false)
+            filamentHeader(d, gap: 8, flushingBelow: true)
+            filamentHeader(d, gap: 2, flushingBelow: true)
+        }
+    }
+
+    private func filamentHeader(_ d: Density, gap: CGFloat, flushingBelow: Bool) -> some View {
+        // T38: 2.5.1's m_flushing_volume_btn, shown on a SEMM/BBL printer with 2+ filaments.
+        let flushing = app.filamentArea.editMenu
+        return VStack(alignment: .trailing, spacing: 0) {
+            header("Filament", "filament", d, gap: gap) {
+                if flushing && !flushingBelow { flushingButton(d) }
                 iconButton("add_filament", "Add one filament", enabled: true, d) { app.act(Cmd.filamentsAdd) }
                 iconButton("delete_filament", "Remove last filament", enabled: app.filaments.filter { !$0.mixed }.count > 1, d) { app.act(Cmd.filamentsDelete) }.fingerRoom(w: 1)
                 FilamentSyncButton(m: app.filamentSync)
@@ -230,6 +228,32 @@ struct SidebarView: View {
                 iconButton("settings", "Set filaments to use", enabled: true, d) { win.filamentSet = true }
                     .flowTarget("filament-set") { win.filamentSet = true }
             }
+            if flushing && flushingBelow {
+                flushingButton(d).frame(height: d.row - 4, alignment: .top).padding(.trailing, d.pad)
+            }
+        }
+        .background(Theme.sectionHeader)
+    }
+
+    /// T38: Confirm style, or Regular with an orange border once the volumes differ from the calculated ones
+    /// (set_flushing_volume_warning).
+    @ViewBuilder private func flushingButton(_ d: Density) -> some View {
+        let warn = app.filamentArea.flushModified
+        Button { win.flushingVolumes = true } label: {
+            Text("Flushing volumes").font(.system(size: d.smallFont, weight: .medium)).lineLimit(1)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .foregroundStyle(warn ? Color.primary : Color.white)
+                .background(RoundedRectangle(cornerRadius: 5).fill(warn ? Color(uiColor: .secondarySystemBackground) : Theme.accent))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(warn ? Color(red: 1, green: 0x6F / 255.0, blue: 0) : .clear, lineWidth: 1.5))
+        }
+        .buttonStyle(.pointer).fixedSize()
+        .accessibilityValue(warn ? "modified" : "")
+        .flowTarget("flushing-button") { win.flushingVolumes = true }
+    }
+
+    private func filamentSection(_ d: Density) -> some View {
+        VStack(spacing: 0) {
+            filamentHeader(d)
             VStack(spacing: d.isMac ? 4 : 6) {
                 // T38: mixed filaments are listed in their own panel (Sidebar::update_mixed_filament_list).
                 ForEach(app.filaments.filter { !$0.mixed }) { slot in
@@ -961,10 +985,12 @@ struct SidebarView: View {
 
     // MARK: Pieces
 
-    private func header<A: View>(_ title: String, _ icon: String, _ d: Density, @ViewBuilder accessory: () -> A) -> some View {
-        HStack(spacing: 8) {
-            OrcaIcon(icon, size: d.smallIcon)
-            Text(title).font(.system(size: d.font, weight: .semibold)).lineLimit(1).fixedSize()
+    private func header<A: View>(_ title: String, _ icon: String, _ d: Density, gap: CGFloat = 8, @ViewBuilder accessory: () -> A) -> some View {
+        HStack(spacing: gap) {
+            HStack(spacing: 8) {
+                OrcaIcon(icon, size: d.smallIcon)
+                Text(title).font(.system(size: d.font, weight: .semibold)).lineLimit(1).fixedSize()
+            }
             Spacer(minLength: 4)
             accessory()
         }

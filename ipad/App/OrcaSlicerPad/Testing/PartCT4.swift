@@ -130,8 +130,9 @@ extension ScriptedFlow {
             // Benchy from the top at one zoom: Perspective shows its higher parts larger than Orthographic does.
             // The camera type is read back from the core (an automatic switch writes use_perspective_camera, as
             // Camera::set_type), and each option is sent even when the app's copy already shows it: the copy goes
-            // stale after an automatic switch. Benchy is framed first (Z: about 170 mm away), where its 48 mm height
-            // changes the perspective outline by far more than the 3 pt grid; at the plate zoom (about 680 mm) it doesn't.
+            // stale after an automatic switch. Benchy is framed first (Z), where the perspective outline differs by more
+            // than the 3 pt grid; at the plate zoom it doesn't. The eye stays 1000 mm out at every zoom, as the desktop's
+            // (D58), so its 48 mm height changes the outline by a few points only.
             await app.refreshViewOptions()
             let persp0 = JSON.bool(app.viewOptions, "use_perspective_camera", true), auto0 = JSON.bool(app.viewOptions, "auto_perspective")
             func force(_ k: String, _ on: Bool) async {
@@ -167,7 +168,7 @@ extension ScriptedFlow {
             await home()
             let dPO = gap(p, o), dAO = gap(a, o), dDH = gap(d, homeP)
             func t(_ b: Bool) -> String { b ? "P" : "O" }
-            check("t4-auto-perspective", dPO >= 10 && dAO <= 8 && dDH <= 8 && pType && !oType && !aType && dType,
+            check("t4-auto-perspective", dPO > 3 && dAO <= 3 && dDH <= 8 && pType && !oType && !aType && dType,
                   "Z framed \(fmt(homeP)) → \(fmt(zoomed)); Top: Perspective \(fmt(p)) [\(t(pType))], Orthographic \(fmt(o)) [\(t(oType))] (edges differ \(Int(dPO)) pt); "
                   + "Auto on, Top: \(fmt(a)) [\(t(aType))] (\(Int(dAO)) pt from Orthographic); Auto on, default view \(fmt(d)) "
                   + "[\(t(dType))] (\(Int(dDH)) pt from Perspective's \(fmt(homeP)))")

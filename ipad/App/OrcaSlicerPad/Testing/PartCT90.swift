@@ -5,10 +5,13 @@ import UIKit
 ///   settings under Global only (ParamsPanel::set_active_tab -> Sidebar::show_object_list); adding a part switches to
 ///   Objects (ObjectList::load_generic_subobject -> switch_to_object).
 /// - sidebar-headings: each section of a process page has its heading band, taller than its text, with room above it.
+/// - sidebar-filament-header: with two filaments on a multi-material printer and a printer to synchronise with, all five
+///   buttons of the Filament title bar lie inside the column at the narrowest, standard and widest width, none over
+///   another, nothing covers them, and they open their windows.
 /// - sidebar-width: a finger on the sidebar's edge makes it wider and narrower between its limits, the rows and the 3D
 ///   view follow, the width is saved and a double tap goes back to the standard width; hidden, the sidebar leaves no handle behind. Own state: the width saved before is put back.
 extension ScriptedFlow {
-    static let sidebarSteps = ["sidebar-objects-only", "sidebar-headings", "sidebar-width"]
+    static let sidebarSteps = ["sidebar-objects-only", "sidebar-headings", "sidebar-filament-header", "sidebar-width"]
 
     static func partCSidebar(_ vc: MainViewController) async {
         let app = vc.app, win = vc.win
@@ -81,6 +84,46 @@ extension ScriptedFlow {
             window.overrideUserInterfaceStyle = style0
             check("sidebar-headings", h.count >= 2 && bands && plain.isEmpty,
                   "\(page.title): \(h.count) heading(s) of \(groups.count) laid out, heights \(h.map { Int($0.height) }), row \(Int(row)); bands \(bands); without an icon: \(plain.isEmpty ? "none" : plain.joined(separator: ", "))")
+        }
+
+        if want("sidebar-filament-header") {
+            let saved0 = UserDefaults.standard.object(forKey: "SidebarWidth") as? Double, sync0 = app.filamentSync.available
+            let start = await t38MultiSetup(vc)
+            let ids = ["flushing-button", "icon-Add one filament", "icon-Remove last filament", "filament-sync", "filament-set"]
+            var ok = app.filamentArea.editMenu, notes: [String] = []
+            /// SwiftUI ignores SyntheticTouch: the button on screen with nothing over its middle, then its own action.
+            func press(_ id: String) -> Bool {
+                guard let w = vc.view.window, let f = FlowTargets.shared.frame(id, in: w) else { return false }
+                let p = CGPoint(x: f.midX, y: f.midY)
+                return w.bounds.contains(p) && FlowTargets.shared.isUncovered(id, at: p, in: w) && FlowTargets.shared.activate(id)
+            }
+            for (name, w) in [("standard", nil), ("narrow", WindowModel.sidebarMinWidth), ("wide", win.sidebarMaxWidth)] as [(String, CGFloat?)] {
+                vc.resizeSidebar(w, save: false)
+                app.filamentSync.available = true
+                _ = await wait(3) { ids.allSatisfy { frame($0) != nil } }
+                try? await Task.sleep(for: .milliseconds(500))
+                app.filamentSync.available = true
+                await screen("sidebar-filament-\(name)")
+                let width = vc.sidebarWidth, f = ids.map { frame($0) ?? .zero }
+                let inside = f.allSatisfy { $0.width > 10 && $0.minX >= 0 && $0.maxX <= width }
+                let apart = !f.indices.contains { i in f.indices.contains { $0 > i && f[i].insetBy(dx: 0.5, dy: 0.5).intersects(f[$0]) } }
+                let below = f[0].minY > f[4].midY
+                ok = ok && inside && apart && (name != "wide" || !below)
+                notes.append("\(name) \(Int(width)): inside \(inside), apart \(apart), Flushing volumes \(below ? "on its own line" : "beside the icons"), ends \(f.map { Int($0.maxX) })")
+                // The last icon and the button that moves are reachable and open their windows at every width.
+                let a = press("filament-set"), set = await wait(5) { win.filamentSet }
+                win.filamentSet = false
+                _ = await wait(5) { vc.presentedViewController == nil }
+                let b = press("flushing-button"), flush = await wait(5) { win.flushingVolumes }
+                win.flushingVolumes = false
+                _ = await wait(5) { vc.presentedViewController == nil }
+                ok = ok && a && set && b && flush
+                notes.append("reached and opened: set filaments \(a)/\(set), flushing volumes \(b)/\(flush)")
+            }
+            vc.resizeSidebar(saved0.map { CGFloat($0) }, save: true)
+            app.filamentSync.available = sync0
+            let back = await t38MultiRestore(vc, start)
+            check("sidebar-filament-header", ok && back, notes.joined(separator: "; ") + "; restored \(back)")
         }
 
         if want("sidebar-width") {

@@ -26,7 +26,7 @@ struct GizmoDrawList;   // Gizmos.hpp
 struct Camera
 {
     Slic3r::Vec3d target{100, 100, 0};
-    double        distance{450};
+    double        distance{450};    // the zoom: half the view's height on the target's plane is distance * tan(fov / 2); the eye is at eye_distance()
     double        azimuth{-45};     // degrees, around Z (0 = looking along +Y); default: iso (set_default_orientation)
     double        elevation{45};    // degrees above the bed plane
     double        roll{0};          // degrees about the view direction; only the free camera (Preferences use_free_camera) rolls
@@ -41,10 +41,18 @@ struct Camera
     void            set_rotation(const Eigen::Matrix3d &r);
     Eigen::Matrix4d projection(double near_z, double far_z) const;
     Slic3r::Vec3d   eye() const;
-    double          near_z() const;   // the near clipping plane the core draws a perspective view with
-    // Camera::calc_tight_frustrum_zs_around(scene) on the desktop's camera (DefaultDistance 1000 from the target, zoomed,
-    // never dollied): its near plane's distance from the eye as a fraction of the distance to the target
-    double          desktop_near_ratio() const;
+    Slic3r::Vec3d   to_eye() const;   // unit, from the target toward the eye
+    // D58: as on the desktop, zooming in narrows the view and never moves the eye in, so nothing in front of the target is
+    // cut. Zoomed out past the desktop's distance (it stops at 5 times the scene) the eye backs off, so that a perspective
+    // view zoomed out off the centre stays above the bed
+    double          eye_distance() const;   // from the target: Camera::DefaultDistance (1000) or more
+    // the clipping planes the core draws with: around the scene, with room for what is not in it (gizmos, toolpaths, the bed)
+    double          near_z() const;
+    double          far_z() const;
+    // Camera::calc_tight_frustrum_zs_around(scene): the desktop's own planes and eye distance
+    struct Frustrum { double near_z, far_z, distance; };
+    Frustrum        desktop_frustrum() const;
+    Frustrum        frustrum() const;   // the same with the eye at eye_distance()
     // ray through a pixel (top-left origin); CameraUtils::ray_from_screen_pos: a perspective ray starts on the near plane
     void ray(double px, double py, Slic3r::Vec3d &origin, Slic3r::Vec3d &dir) const;
 };

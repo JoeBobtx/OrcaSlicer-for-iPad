@@ -119,6 +119,7 @@ extension ScriptedFlow {
         FlowGroup(name: "t84", steps: t84Steps, run: partCT84),
         FlowGroup(name: "t86", steps: t86Steps, run: partCT86),
         FlowGroup(name: "t87", steps: t87Steps, run: partCT87),
+        FlowGroup(name: "t88", steps: t88Steps, run: partCT88),
         FlowGroup(name: "sidebar", steps: sidebarSteps, run: partCSidebar),
         FlowGroup(name: "menubar", steps: menuBarSteps, run: partCMenuBar),
         FlowGroup(name: "t54", steps: t54Steps, run: partCT54),

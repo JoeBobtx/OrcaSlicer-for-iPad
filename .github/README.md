@@ -36,12 +36,12 @@
 
 - **Touch.** One finger turns the view, two fingers move and zoom it, and a long press opens a model's menu. Small buttons react to a finger-sized area around them. Swiping three fingers left or right undoes or redoes.¹
 - **Apple Pencil.** Paint supports, seams and colours, or sketch, with the Pencil while a finger moves the view. Your resting palm does nothing. In the paint tools, a double tap switches to the eraser and back. Squeezing a Pencil Pro opens a menu at its tip.
-- **Keyboard.¹** OrcaSlicer's keyboard shortcuts work, and you can change them. The desktop program's menus are in the iPad's menu bar.
-- **Mouse and trackpad.¹** Scroll or pinch to zoom, drag with the right button to move the view, right-click for menus, and point at a button to see what it does. The controls get more compact while you use a pointer.
+- **Keyboard.** OrcaSlicer's keyboard shortcuts work, and you can change them.¹ The desktop program's menus are in the iPad's menu bar.
+- **Mouse and trackpad.** Drag with the right button to move the view, and right-click for menus. Scroll or pinch to zoom, and point at a button to see what it does.¹ The controls get more compact while you use a pointer.¹
 - **Portrait, landscape and window sizes.¹** The layout follows the size of the window. In portrait, a tool's panel moves below the model. Drag the sidebar's edge in Prepare to make it wider or narrower.
-- **Files.** Open models and projects from the Files app, or drop them on the window.¹ Your projects can be kept in a folder you choose, such as one in iCloud Drive. If iPadOS closes the app while you use another one, your project comes back the next time you open it, unsaved changes included.¹
+- **Files.** Open models and projects from the Files app, or drop them on the window.¹ Your projects can be kept in a folder you choose, such as one in iCloud Drive. If iPadOS closes the app while you use another one, your project comes back the next time you open it, unsaved changes included.
 - **Speed.** The 3D view draws at up to 120 frames per second, and iPadOS can run the app in Game Mode.
-- **More than one window.¹** File > New Window opens another window on the same project, so one can show Prepare and the other Preview. Each keeps its own view, but [a few things are shared](#known-issues).
+- **More than one window.** File > New Window opens another window on the same project, so one can show Prepare and the other Preview. Each keeps its own view, but [a few things are shared](#known-issues).
 - **External monitor.** On an iPad that can extend its desktop to a monitor, you can move the app's window there and it adapts to that screen. This works on a real monitor. There is no special second-screen view yet, such as a Preview that opens on the monitor by itself.
 
 ¹ Passed our tests in the iPad Simulator, but nobody has confirmed it on a real iPad yet.
@@ -67,7 +67,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 - **Other iPads.** The only real iPad it has run on is an 11-inch iPad Pro with an M4 chip. An iPad with less memory may not manage big models.
 - **Reading the loaded filaments from the printer** was only tested with simulated printers.
 - **Orca Cloud.** Signing in works. Syncing both ways was only tested against a simulated server. The app starts with "Download only", which writes nothing to your account. If you turn that off, try it with one test preset first.
-- **Keyboard, mouse, trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad. The same goes for the other [iPad features](#ipad-features) marked ¹.
+- **Keyboard shortcuts, zooming with a mouse or trackpad, plugins and Change Folder** work in the Simulator, but nobody has confirmed them on a real iPad. The same goes for the other [iPad features](#ipad-features) marked ¹.
 - **Some marks in Preview.** Seams, retractions and wipes show in our tests. Filament changes, color changes, pauses and custom G-code are drawn the same way, but no test print had any of them yet.
 - **The build instructions.** Every step has been used, but not yet all in a row from a fresh download. If one fails, please tell us which.
 

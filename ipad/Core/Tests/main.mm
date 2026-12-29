@@ -1047,6 +1047,103 @@ static void run_all()
         return (BOOL) (!e && row && constrained && over && reset && rolled && ortho && recovered);
     });
 
+    // D58: zoomed in close, the front of a model was cut away. The desktop's camera zooms by narrowing the
+    // view from a fixed 1000 mm (Camera::DefaultDistance) and never moves in, so its near plane stays in front of the scene
+    test(@"Zoom D58: close to a model nothing in front of the target is cut, in both cameras", [&](NSMutableDictionary *d) {
+        if (!fresh_project(@[model(@"cube20.stl")])) return NO;
+        NSError *e = nil;
+        main_sync(^{ [V setPreview:NO plate:0]; [V setView:@"front"]; [V zoomTo:@"all"]; });
+        render(nil, kW * 2, kH * 2);
+        NSArray *off = call(@"project.state", @{})[@"objects"][0][@"instances"][0][@"offset"];
+        const Slic3r::Vec3d c([off[0] doubleValue], [off[1] doubleValue], 10.);
+        BOOL ok = YES;
+        for (NSString *type in @[@"ortho", @"perspective"]) {
+            __block orca::Camera cam;
+            main_sync(^{
+                [V setView:type]; [V setView:@"front"];
+                cam = orca::Viewport::get().camera();
+                cam.target = c; cam.distance = 8;   // 4.3 mm of the 20 mm face fills the view's height; the face is 10 mm in front
+                orca::Viewport::get().set_camera(cam);
+            });
+            NSDictionary *f = render([NSString stringWithFormat:@"zoom-close-%@.jpg", type], kW * 2, kH * 2);
+            main_sync(^{ cam = orca::Viewport::get().camera(); });
+            Slic3r::Vec3d o, dir;
+            cam.ray(cam.width / 2., cam.height / 2., o, dir);
+            const double before_face = (c - Slic3r::Vec3d(0, 10, 0) - o).dot(dir);   // the pick ray starts in front of the face
+            // the view's scale on the target's plane is the zoom, whatever the eye's distance
+            const Eigen::Matrix4d vp = cam.projection(cam.near_z(), cam.far_z()) * cam.view();
+            auto y_of = [&](double z) { const Eigen::Vector4d q = vp * Eigen::Vector4d(c.x(), c.y(), z, 1.); return q.y() / q.w(); };
+            const double half = 2. / (y_of(c.z() + 1) - y_of(c.z() - 1));
+            const double colored = [f[@"colored_fraction"] doubleValue];
+            d[type] = @{@"colored": @(colored), @"ray_to_face": @(before_face), @"half_height": @(half)};
+            ok = ok && colored > 0.98 && before_face > 0 && std::abs(half - 8 * std::tan(15 * M_PI / 180)) < 1e-6;
+        }
+        // 36 plates put the eye 1.8 m out: neighbouring pixels must still differ in a 32-bit depth, or SSAO grains flat faces
+        orca::Camera wide;
+        wide.ortho = false; wide.width = kW * 2; wide.height = kH * 2; wide.distance = 15;
+        wide.scene = Slic3r::BoundingBoxf3(Slic3r::Vec3d(0, -1536, 0), Slic3r::Vec3d(1792, 256, 20));
+        wide.target = Slic3r::Vec3d(1664, 128, 10);
+        const double depth_step = wide.eye_distance() * wide.eye_distance() / wide.near_z() * std::pow(2., -24);
+        const double pixel = 2 * 15 * std::tan(15 * M_PI / 180) / wide.height;
+        d[@"wide"] = @{@"near": @(wide.near_z()), @"eye": @(wide.eye_distance()), @"depth_step": @(depth_step), @"pixel": @(pixel)};
+        ok = ok && wide.eye_distance() > 1500 && wide.near_z() >= 100 && depth_step < 0.5 * pixel;
+        main_sync(^{ [V setView:@"ortho"]; [V setView:@"iso"]; [V zoomTo:@"plate"]; });
+        d[@"error"] = err_desc(e);
+        return ok;
+    });
+
+    // D58: the eye stays 1000 mm out only while that is far enough. Zoomed out about a point off the centre, the target slides
+    // hundreds of mm down the view's plane; an eye that kept its distance would sink below the bed
+    test(@"Zoom D58: zoomed far out in perspective the eye stays above the bed, and a wide layout fits", [&](NSMutableDictionary *d) {
+        if (!fresh_project(@[model(@"cube20.stl"), model(@"cube20.stl")])) return NO;
+        NSError *e = nil;
+        main_sync(^{ [V setPreview:NO plate:0]; [V setView:@"iso"]; [V setView:@"perspective"]; [V zoomTo:@"plate"]; });
+        render(nil, kW * 2, kH * 2);
+        __block orca::Camera cam;
+        __block BOOL above = YES;
+        main_sync(^{ cam = orca::Viewport::get().camera(); });
+        const double px = cam.width * 0.9, py = cam.height * 0.05;
+        Slic3r::Vec3d o, dir;
+        cam.ray(px, py, o, dir);
+        const Slic3r::Vec3d pinned = o + (cam.target - o).dot(cam.to_eye()) / dir.dot(cam.to_eye()) * dir;   // under the fingers
+        __block double lowest = DBL_MAX;
+        main_sync(^{
+            for (int i = 0; i < 80; ++i) {
+                orca::Viewport::get().zoom(0.9, px, py);
+                cam = orca::Viewport::get().camera();
+                lowest = std::min(lowest, cam.eye().z());
+            }
+        });
+        above = lowest > 0;
+        // what a fixed distance would have given here, so the case is known to be the one that matters
+        const double fixed = cam.target.z() + cam.desktop_frustrum().distance * cam.to_eye().z();
+        const Eigen::Vector4d q = cam.projection(cam.near_z(), cam.far_z()) * cam.view() * Eigen::Vector4d(pinned.x(), pinned.y(), pinned.z(), 1.);
+        const double off = std::hypot((q.x() / q.w() + 1) / 2 * cam.width - px, (1 - q.y() / q.w()) / 2 * cam.height - py);
+        auto inside = [](const orca::Camera &c, const Slic3r::BoundingBoxf3 &b, bool in_view) {   // every corner between the planes
+            const Eigen::Matrix4d m = c.projection(c.near_z(), c.far_z()) * c.view();
+            for (int k = 0; k < 8; ++k) {
+                const Eigen::Vector4d v = m * Eigen::Vector4d(k & 1 ? b.max.x() : b.min.x(), k & 2 ? b.max.y() : b.min.y(), k & 4 ? b.max.z() : b.min.z(), 1.);
+                if (v.w() <= 0 || std::abs(v.z()) > v.w()) return false;
+                if (in_view && (std::abs(v.x()) > v.w() || std::abs(v.y()) > v.w())) return false;
+            }
+            return true;
+        };
+        const bool far_in = inside(cam, cam.scene, false);
+        d[@"out"] = @{@"distance": @(cam.distance), @"lowest_eye": @(lowest), @"fixed_eye": @(fixed), @"pinned_off_px": @(off), @"scene_between_planes": @(far_in)};
+        // Zoom to all with two objects 2.4 m apart
+        call(@"object.transform", @{@"obj": @1, @"offset": @[@1800, @1800, @10]}, &e);
+        render(nil, kW * 2, kH * 2);
+        main_sync(^{ [V zoomTo:@"all"]; });
+        render(@"zoom-wide.jpg", kW * 2, kH * 2);
+        main_sync(^{ cam = orca::Viewport::get().camera(); });
+        const bool fits = cam.distance > 2000 && inside(cam, cam.scene, false)
+                          && inside(cam, Slic3r::BoundingBoxf3(Slic3r::Vec3d(1790, 1790, 0), Slic3r::Vec3d(1810, 1810, 20)), true);
+        d[@"wide"] = @{@"distance": @(cam.distance), @"fits": @(fits)};
+        main_sync(^{ [V setView:@"ortho"]; [V setView:@"iso"]; [V zoomTo:@"plate"]; });
+        d[@"error"] = err_desc(e);
+        return (BOOL) (!e && cam.distance > 0 && above && fixed < 0 && off < 0.5 && far_in && fits);
+    });
+
     test(@"T29 recent models", [&](NSMutableDictionary *d) {
         // 2.5.1 Plater::add_file: Import adds model files to the recent list only with recent_models == "true"
         NSError *e = nil;
@@ -8120,7 +8217,9 @@ static void run_all()
         __block NSDictionary *mid = nil;
         const double cx = area.count > 1 ? [area[0] doubleValue] / 2 : 152.5, cy = area.count > 1 ? [area[1] doubleValue] / 2 : 152.5, cz = [i0[@"z"] doubleValue];
         main_sync(^{ mid = [(id<OCViewportTestHooks>) V projectWorldX:cx y:cy z:cz + 5]; });
-        NSDictionary *on = @{@"x": @([mid[@"x"] doubleValue] * 2), @"y": @([mid[@"y"] doubleValue] * 2)};
+        // 6 pixels off the middle: from this corner the middle's ray runs along the line between the top's two triangles, and
+        // rounding lets it slip through there (AABBTreeIndirect::intersect_triangle has no tolerance)
+        NSDictionary *on = @{@"x": @([mid[@"x"] doubleValue] * 2 + 6), @"y": @([mid[@"y"] doubleValue] * 2)};
         auto parts = [](NSDictionary *i) { return (BOOL) [i[@"parts"][@"valid"] boolValue]; };
         const BOOL empty = !parts(call(@"gizmo.cut_part_toggle", @{@"x": @4, @"y": @4}, &e));
         const BOOL object = parts(call(@"gizmo.cut_part_toggle", on, &e));
@@ -11926,6 +12025,7 @@ static void run_all()
         check([r2[@"segments"] integerValue] == 0 && marks(r2) == seams && whole > 200, @"the seams without any line");
         // the section view hides those it cuts away
         set(@{@"toggle_option": @(Seams)});
+        call(@"section.align", @{});   // from this view: an earlier test's section keeps its angle otherwise
         call(@"section.set", @{@"ratio": @0.5});
         frame(&alone, nil);
         const NSInteger cut = pixels_changed(alone, nothing);
@@ -13149,6 +13249,7 @@ static void run_all()
         };
         NSData *off = nil, *on = nil, *back = nil;
         render(nil, W, H); render(nil, W, H, &off);
+        call(@"section.align", @{}, &e);   // from this view: an earlier test's section keeps its angle otherwise
         NSDictionary *st = call(@"section.set", @{@"ratio": @0.5}, &e);
         render(@"section.jpg", W, H); render(nil, W, H, &on);
         call(@"section.set", @{@"ratio": @0}, &e);

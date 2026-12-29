@@ -140,7 +140,7 @@ struct Camera
     Transform3d get_view_matrix() const { return Transform3d(c.view()); }
     Transform3d get_projection_matrix() const
     {
-        return Transform3d(c.projection(std::max(1.0, c.distance * 0.01), c.distance * 4 + 2000));
+        return Transform3d(c.projection(c.near_z(), c.far_z()));
     }
     double get_inv_zoom() const { return Gizmos::get().inv_zoom(c); }
     Vec3d  get_dir_right() const { const Eigen::Matrix4d v = c.view(); return Vec3d(v(0, 0), v(0, 1), v(0, 2)); }
