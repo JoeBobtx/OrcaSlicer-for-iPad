@@ -9734,6 +9734,180 @@ static void run_all()
         restore_user_presets();
         return (BOOL) (standardOk && rebuiltOk && modifiedOk && singleOk && !e && !se);
     });
+    // D60: an object's settings as 2.5.4 TabPrintModel: "Flush into this object" shows for an object only; a value the
+    // desktop corrects is corrected with its message, and only the edited key becomes the object's own; the object table
+    // ("checks": false) asks nothing; a refused value leaves no undo step
+    test(@"objconfig: desktop checks on an object's value, Flush into this object shown (D60)", [&](NSMutableDictionary *d) {
+        NSString *cube = model(@"cube20.stl");
+        if (!fresh_project(@[cube])) return NO;
+        NSError *e = nil, *bad = nil;
+        __block NSMutableArray *asked = [NSMutableArray array];
+        [E setAnswersQuestions:YES];
+        gResponder = ^NSDictionary *(NSDictionary *q) { [asked addObject:q[@"message"] ?: @"?"]; return @{@"id": @5100}; };
+        NSDictionary *g = call(@"config.get", @{@"type": @"print"}, &e), *o = call(@"objconfig.get", @{@"obj": @0}, &e);
+        id gf = g[@"visible"][@"flush_into_objects"], of = o[@"visible"][@"flush_into_objects"];
+        const BOOL flush = gf && ![gf boolValue] && (!of || [of boolValue]) && o[@"values"][@"flush_into_objects"];
+        NSDictionary *low = call(@"objconfig.set", @{@"obj": @0, @"key": @"layer_height", @"value": @"0"}, &e);
+        const NSUInteger questions = asked.count;
+        const double h = [low[@"values"][@"layer_height"] doubleValue];
+        const BOOL corrected = questions >= 1 && h > 0.01 && [low[@"sys_diff"] isEqual:(@[@"layer_height"])];
+        call(@"objconfig.set", @{@"obj": @0, @"key": @"wall_loops", @"value": @"4"}, &e);
+        NSString *undo = call(@"project.state", @{})[@"undo_name"] ?: @"";
+        call(@"objconfig.set", @{@"obj": @0, @"key": @"layer_height", @"value": @"0.1.6"}, &bad);
+        const BOOL noStep = bad && [undo isEqual:(call(@"project.state", @{})[@"undo_name"] ?: @"")];
+        NSDictionary *t = call(@"table.set", @{@"obj": @0, @"key": @"layer_height", @"value": @"0.24"}, &e);
+        const BOOL quiet = t && asked.count == questions &&
+                           [call(@"objconfig.get", @{@"obj": @0})[@"values"][@"layer_height"] doubleValue] == 0.24;
+        NSDictionary *none = call(@"objconfig.reset", @{@"obj": @0, @"key": @"", @"all": @YES}, &e);
+        d[@"flush"] = @[gf ?: @"-", of ?: @"-"]; d[@"asked"] = asked; d[@"layer_height"] = @(h); d[@"own"] = low[@"sys_diff"] ?: @"?";
+        d[@"undo"] = undo; d[@"bad"] = err_desc(bad); d[@"left"] = none[@"sys_diff"] ?: @"?"; d[@"error"] = err_desc(e);
+        d[@"checks"] = @{@"flush": @(flush), @"corrected": @(corrected), @"no_step": @(noStep), @"quiet": @(quiet)};
+        return (BOOL) (flush && corrected && noStep && quiet && [none[@"sys_diff"] count] == 0 && !e);
+    });
+    // D61: several objects edited together, as 2.5.4 TabPrintModel with several configs: a value they do not share is "mixed"
+    // (the value of an item that has its own, or the one apply_null_fff_config gives it, so that what depends on it stays in
+    // use and the checks see no combination that no item has), one every
+    // object prints with is not; an edit, the arrow and "reset all" go to each of them in one undo step; a correction asks
+    // once; parts must be of one object
+    test(@"objconfig: several objects and parts edited together, mixed values (D61)", [&](NSMutableDictionary *d) {
+        NSString *cube = model(@"cube20.stl");
+        if (!fresh_project(@[cube, cube, cube])) return NO;
+        NSError *e = nil, *kinds = nil, *parents = nil;
+        __block NSMutableArray *asked = [NSMutableArray array];
+        [E setAnswersQuestions:YES];
+        gResponder = ^NSDictionary *(NSDictionary *q) { [asked addObject:q[@"message"] ?: @"?"]; return @{@"id": @5100}; };
+        NSArray *two = @[@{@"obj": @0}, @{@"obj": @1}];
+        auto one = [&](int o) { return call(@"objconfig.get", @{@"obj": @(o)}, &e); };
+        auto both = [&] { return call(@"objconfig.get", @{@"items": two}, &e); };
+        auto set = [&](int o, NSString *k, NSString *v) { call(@"objconfig.set", @{@"obj": @(o), @"key": k, @"value": v}, &e); };
+        auto num = [](NSDictionary *r, NSString *k) { return [r[@"values"][k] doubleValue]; };
+        auto own = [](NSDictionary *r) { return [NSSet setWithArray:r[@"sys_diff"] ?: @[]]; };
+        auto undo_name = [] { return (NSString *) (call(@"project.state", @{})[@"undo_name"] ?: @"?"); };
+        NSDictionary *preset = call(@"config.get", @{@"type": @"print"}, &e);
+        const double loops = num(preset, @"wall_loops");
+        NSDictionary *plain = both();
+        const BOOL none = [plain[@"mixed"] count] == 0 && [plain[@"sys_diff"] count] == 0 && [plain[@"items"] intValue] == 2 && num(plain, @"wall_loops") == loops;
+        set(0, @"wall_loops", @"5");
+        set(1, @"enable_support", @"1");
+        set(0, @"top_shell_layers", @"7");
+        set(1, @"top_shell_layers", @"7");
+        set(0, @"inner_wall_speed", [preset[@"values"][@"inner_wall_speed"] isKindOfClass:NSArray.class] ? [preset[@"values"][@"inner_wall_speed"][0] description]
+                                                                                                         : [preset[@"values"][@"inner_wall_speed"] description]);
+        NSDictionary *m = both();
+        NSSet *speed = [own(m) filteredSetUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH 'inner_wall_speed'"]];
+        const BOOL mixed = [m[@"mixed"] isEqual:(@[@"enable_support", @"wall_loops"])] && num(m, @"top_shell_layers") == 7 && speed.count > 0 &&
+                           [[NSSet setWithArray:@[@"wall_loops", @"enable_support", @"top_shell_layers"]] isSubsetOfSet:own(m)];
+        // a mixed Enable support counts as on: the support options can be edited (off in the first object alone)
+        const BOOL neutral = num(m, @"enable_support") == 1 && [m[@"enabled"][@"support_type"] boolValue] && ![one(0)[@"enabled"][@"support_type"] boolValue];
+        NSDictionary *r = call(@"objconfig.set", @{@"items": two, @"key": @"wall_loops", @"value": @"6"}, &e);
+        const BOOL applied = [r[@"mixed"] isEqual:(@[@"enable_support"])] && num(r, @"wall_loops") == 6 && num(one(0), @"wall_loops") == 6 &&
+                             num(one(1), @"wall_loops") == 6 && num(one(2), @"wall_loops") == loops && num(one(0), @"enable_support") == 0 &&
+                             [undo_name() isEqual:@"Change Option wall_loops"];
+        call(@"project.undo", @{}, &e);
+        const BOOL undone = num(one(0), @"wall_loops") == 5 && num(one(1), @"wall_loops") == loops && ![own(one(1)) containsObject:@"wall_loops"];
+        NSDictionary *b = call(@"objconfig.reset", @{@"items": two, @"key": @"enable_support"}, &e);
+        const BOOL arrow = [b[@"mixed"] isEqual:(@[@"wall_loops"])] && num(b, @"enable_support") == 0 && ![own(one(1)) containsObject:@"enable_support"];
+        NSDictionary *low = call(@"objconfig.set", @{@"items": two, @"key": @"layer_height", @"value": @"0"}, &e);
+        const double h = num(low, @"layer_height");
+        const BOOL corrected = asked.count == 1 && h > 0.01 && num(one(0), @"layer_height") == h && num(one(1), @"layer_height") == h;
+        NSDictionary *z = call(@"objconfig.reset", @{@"items": two, @"key": @"", @"all": @YES}, &e);
+        const BOOL all = [z[@"mixed"] count] == 0 && [z[@"sys_diff"] count] == 0 && [own(one(0)) count] == 0 && [own(one(1)) count] == 0 && [undo_name() isEqual:@"Reset Options"];
+        call(@"project.undo", @{}, &e);
+        const BOOL back = num(one(0), @"wall_loops") == 5 && num(one(1), @"layer_height") == h;
+        // two parts of one object over its values; a part beside an object, or a part of another object, is refused
+        call(@"selection.set", @{@"items": @[@{@"obj": @0, @"inst": @0, @"vol": @(-1)}]}, &e);
+        call(@"object.load_part", @{@"paths": @[cube], @"type": @"modifier", @"names": @[@"mod.stl"]}, &e);
+        NSArray *parts = @[@{@"obj": @0, @"vol": @0}, @{@"obj": @0, @"vol": @1}];
+        call(@"objconfig.set", @{@"obj": @0, @"vol": @1, @"key": @"wall_loops", @"value": @"3"}, &e);
+        NSDictionary *p1 = call(@"objconfig.get", @{@"items": parts}, &e);
+        NSDictionary *p2 = call(@"objconfig.set", @{@"items": parts, @"key": @"wall_loops", @"value": @"4"}, &e);
+        const BOOL partsOk = [p1[@"item"] isEqual:@"part"] && [p1[@"mixed"] isEqual:(@[@"wall_loops"])] && [p2[@"mixed"] count] == 0 && num(p2, @"wall_loops") == 4 &&
+                             num(call(@"objconfig.get", parts[0], &e), @"wall_loops") == 4 && num(one(0), @"wall_loops") == 5;
+        call(@"objconfig.get", @{@"items": @[@{@"obj": @0}, @{@"obj": @0, @"vol": @0}]}, &kinds);
+        call(@"objconfig.get", @{@"items": @[@{@"obj": @0, @"vol": @0}, @{@"obj": @1, @"vol": @0}]}, &parents);
+        // two kinds of tree support with one style: another edit leaves the style alone; two kinds of ironing: its options stay
+        call(@"objconfig.reset", @{@"items": two, @"key": @"", @"all": @YES}, &e);
+        for (int o = 0; o < 2; ++o) {
+            set(o, @"enable_support", @"1");
+            set(o, @"support_type", o ? @"tree(manual)" : @"tree(auto)");
+            set(o, @"support_style", @"organic");
+            set(o, @"ironing_type", o ? @"topmost" : @"top");
+        }
+        NSDictionary *tree = call(@"objconfig.set", @{@"items": two, @"key": @"wall_loops", @"value": @"6"}, &e);
+        auto style = [&](int o) { return [one(o)[@"values"][@"support_style"] description]; };
+        const BOOL inUse = [tree[@"mixed"] isEqual:(@[@"ironing_type", @"support_type"])] && [style(0) isEqual:@"organic"] && [style(1) isEqual:@"organic"] &&
+                           [tree[@"visible"][@"ironing_pattern"] boolValue] && ![call(@"objconfig.get", @{@"obj": @2}, &e)[@"visible"][@"ironing_pattern"] boolValue];
+        d[@"in_use"] = @[tree[@"mixed"] ?: @"?", style(0) ?: @"?", style(1) ?: @"?", tree[@"visible"][@"ironing_pattern"] ?: @"none"];
+        d[@"mixed"] = m[@"mixed"] ?: @"?"; d[@"own"] = m[@"sys_diff"] ?: @"?"; d[@"asked"] = asked; d[@"layer_height"] = @(h);
+        d[@"parts"] = @[p1[@"mixed"] ?: @"?", p2[@"mixed"] ?: @"?"]; d[@"refused"] = @[err_desc(kinds), err_desc(parents)]; d[@"error"] = err_desc(e);
+        d[@"checks"] = @{@"none": @(none), @"mixed": @(mixed), @"neutral": @(neutral), @"applied": @(applied), @"undone": @(undone), @"arrow": @(arrow),
+                         @"corrected": @(corrected), @"all": @(all), @"back": @(back), @"parts": @(partsOk), @"refused": @(kinds && parents), @"in_use": @(inUse)};
+        return (BOOL) (inUse && none && mixed && neutral && applied && undone && arrow && corrected && all && back && partsOk && kinds && parents && !e);
+    });
+    // D60: a per-nozzle option of an object on a two-nozzle printer (2.5.4 TabPrintModel::on_value_change with an index): an
+    // edit sets that nozzle's value alone, the other nozzle keeps the preset's; a part takes its object's value nozzle by
+    // nozzle; the arrow ("key#i") gives one nozzle back, the key goes with the last one; states come for the picked nozzle.
+    // D61: two objects together: only the nozzle whose values differ is mixed, an edit or the arrow leaves the other alone
+    test(@"objconfig: per-nozzle values of an object, a part and two objects (D60, D61, Bambu Lab H2D)", [&](NSMutableDictionary *d) {
+        NSError *e = nil;
+        NSString *model_id = nil, *cube = model(@"cube20.stl");
+        for (NSDictionary *m in call(@"vendors.models", @{@"vendor": @"BBL"})[@"models"])
+            if ([m[@"name"] isEqual:@"Bambu Lab H2D"] || [m[@"id"] isEqual:@"Bambu Lab H2D"]) model_id = m[@"id"];
+        if (!model_id || !fresh_project(@[cube, cube])) return NO;
+        call(@"vendors.set_enabled", @{@"vendor": @"BBL", @"model": model_id, @"nozzle": @"0.4", @"enabled": @YES}, &e);
+        call(@"vendors.apply", @{}, &e, 120);
+        [E setAnswersQuestions:YES];
+        gResponder = ^NSDictionary *(NSDictionary *q) {
+            return [q[@"kind"] isEqual:@"unsaved_changes"] ? @{@"action": @"discard"} : @{@"id": @5100};
+        };
+        call(@"presets.select", @{@"type": @"printer", @"name": @"Bambu Lab H2D 0.4 nozzle", @"force": @YES}, &e);
+        NSString *const K = @"outer_wall_speed";
+        auto column = [&](int tag) { return [call(@"settings.variant.select", @{@"type": @"print", @"selection": @(tag), @"page": @"Speed"}, &e)[@"keys"][K] intValue]; };
+        const int R = column(1), L = column(0);
+        NSArray *preset = call(@"config.get", @{@"type": @"print"}, &e)[@"values"][K];
+        auto num = [&](NSDictionary *r, int i) { NSArray *v = r[@"values"][K]; return i < int(v.count) ? [v[i] doubleValue] : -1.0; };
+        auto pre = [&](int i) { return i < int(preset.count) ? [preset[i] doubleValue] : -2.0; };
+        auto key = [&](int i) { return [NSString stringWithFormat:@"%@#%d", K, i]; };
+        NSDictionary *left = call(@"objconfig.set", @{@"obj": @0, @"key": K, @"index": @(L), @"value": @"77"}, &e);
+        const BOOL one = L != R && num(left, L) == 77 && num(left, R) == pre(R) && [left[@"sys_diff"] isEqual:(@[key(L)])] &&
+                         [left[@"overrides"] count] == 1 && [left[@"overrides"][0][@"key"] isEqual:K];
+        NSDictionary *part = call(@"objconfig.set", @{@"obj": @0, @"vol": @0, @"key": K, @"index": @(R), @"value": @"66"}, &e);
+        const BOOL over = num(part, L) == 77 && num(part, R) == 66 && [part[@"sys_diff"] isEqual:(@[key(R)])];
+        call(@"objconfig.set", @{@"obj": @0, @"key": K, @"index": @(R), @"value": @"88"}, &e);
+        NSDictionary *r1 = call(@"objconfig.reset", @{@"obj": @0, @"key": key(L)}, &e);
+        const BOOL back = num(r1, L) == pre(L) && num(r1, R) == 88 && [r1[@"sys_diff"] isEqual:(@[key(R)])];
+        NSDictionary *r2 = call(@"objconfig.reset", @{@"obj": @0, @"key": key(R)}, &e);
+        const BOOL gone = num(r2, R) == pre(R) && [r2[@"sys_diff"] count] == 0 && [r2[@"overrides"] count] == 0;
+        NSArray *two = @[@{@"obj": @0}, @{@"obj": @1}];
+        call(@"objconfig.set", @{@"obj": @1, @"key": K, @"index": @(L), @"value": @"55"}, &e);
+        NSDictionary *t1 = call(@"objconfig.get", @{@"items": two}, &e);
+        NSDictionary *t2 = call(@"objconfig.set", @{@"items": two, @"key": K, @"index": @(R), @"value": @"44"}, &e);
+        NSDictionary *t3 = call(@"objconfig.get", @{@"obj": @0}, &e);
+        NSDictionary *t4 = call(@"objconfig.reset", @{@"items": two, @"key": key(L)}, &e);
+        const BOOL several = [t1[@"mixed"] isEqual:(@[key(L)])] && num(t1, L) == 55 && [t2[@"mixed"] isEqual:(@[key(L)])] && num(t2, R) == 44 &&
+                             num(t3, L) == pre(L) && num(t3, R) == 44 && [t3[@"sys_diff"] isEqual:(@[key(R)])] &&
+                             [t4[@"mixed"] count] == 0 && num(t4, L) == pre(L) && num(t4, R) == 44;
+        d[@"several"] = @[t1[@"mixed"] ?: @"?", t2[@"mixed"] ?: @"?", t4[@"mixed"] ?: @"?"];
+        call(@"objconfig.reset", @{@"items": two, @"key": @"", @"all": @YES}, &e);
+        // the states of the per-nozzle options come with the picked nozzle's column
+        auto suffixes = [](NSDictionary *r) {
+            NSMutableSet *s = [NSMutableSet set];
+            for (NSString *m in @[@"enabled", @"visible"]) for (NSString *k in r[m]) if ([k containsString:@"#"]) [s addObject:[k componentsSeparatedByString:@"#"].lastObject];
+            return s;
+        };
+        NSSet *sl = suffixes(call(@"objconfig.get", @{@"obj": @0}, &e));
+        column(1);
+        NSSet *sr = suffixes(call(@"objconfig.get", @{@"obj": @0}, &e));
+        const BOOL states = [sl isEqual:[NSSet setWithObject:@(L).stringValue]] && [sr isEqual:[NSSet setWithObject:@(R).stringValue]];
+        d[@"columns"] = @[@(L), @(R)]; d[@"preset"] = preset ?: @"?"; d[@"left"] = left[@"sys_diff"] ?: @"?"; d[@"part"] = part[@"values"][K] ?: @"?";
+        d[@"part_own"] = part[@"sys_diff"] ?: @"?"; d[@"states"] = @[sl.allObjects, sr.allObjects]; d[@"error"] = err_desc(e);
+        d[@"checks"] = @{@"one": @(one), @"over": @(over), @"back": @(back), @"gone": @(gone), @"states": @(states), @"several": @(several)};
+        restore_user_presets();
+        call(@"vendors.set_enabled", @{@"vendor": @"BBL", @"model": model_id, @"nozzle": @"0.4", @"enabled": @NO}, &e);
+        call(@"vendors.apply", @{}, &e, 120);
+        restore_user_presets();
+        return (BOOL) (one && over && back && gone && states && several && !e);
+    });
     // T39 (settings.tab.extruder_sync): 2.5.1 Tab::sync_excluder, the copy button next to the switch, on the Bambu Lab H2D 0.4:
     // a Speed value changed in the left nozzle's column is offered for the right nozzle in the "Copy parameters" question
     // (UnsavedChangesDialog sync mode: a column per nozzle tag, the differing target cell ticked); Yes copies it, No changes

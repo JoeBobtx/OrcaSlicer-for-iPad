@@ -25,7 +25,7 @@
 ## What it does
 
 - **The same engine.** It slices with OrcaSlicer 2.5.4's own code. In our comparison with the desktop program, 21 test models came out equal in layers, filament and seams.
-- **The same settings and profiles.** All of OrcaSlicer's printer, filament and process profiles are included, with the same settings pages, rules and wording. Projects (`.3mf`) open on both sides.
+- **The same settings and profiles.** All of OrcaSlicer's printer, filament and process profiles are included, with the same settings pages, rules and wording. An object, a part or a height range can have its own process settings, and you can change several at once. Projects (`.3mf`) open on both sides.
 - **The same tools.** Move, rotate, scale, cut, paint supports and seams, colour painting, text, SVG, measuring, assembly, variable layer height, sketch-based design, calibrations and more.
 - **Made for the iPad.** You can use your fingers, an Apple Pencil, a keyboard, a mouse or a trackpad. See [iPad features](#ipad-features).
 - **Drawn with Metal.** A preview with 8.8 million vertices runs at about 100 frames per second on an M4 iPad Pro.
@@ -59,7 +59,7 @@ Some things can't work unless Apple or Bambu Lab changes something:
 
 ## Known issues
 
-*As of December 29, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
+*As of December 30, 2026.* Most of the app was checked by automated runs in the iPad Simulator, and by one person on one iPad. Please look here before you [report a problem](https://github.com/JoeBobtx/OrcaSlicer-for-iPad/issues/new/choose).
 
 **Not tested enough yet**
 
@@ -74,6 +74,8 @@ Some things can't work unless Apple or Bambu Lab changes something:
 **Limits you will notice**
 
 - **Two windows share a few things.** With two windows open, the Assembly view, the Design tab, and the plate and layer sliders in Preview are the same in both.
+- **Settings under Process > Objects.** With nothing selected, you don't get the plate's settings there as on the desktop; use the plate's own settings button. For printers with two nozzles, the button that copies an object's values from one nozzle to the other is missing.
+- **Layer height in a process profile.** Unlike the desktop, the app doesn't warn you when the value is outside your printer's limits. For an object's own layer height it does.
 - **Slicing and uploading pause when you leave the app or the iPad locks.** Keep the app on the screen during a long slice.
 - **"Browse" for a printer on your network will probably find nothing.** iPadOS allows that search only with a permission from Apple that free accounts can't get. Type the printer's address instead.
 - **The app is in English only.** The desktop program's translations are not included yet.

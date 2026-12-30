@@ -173,6 +173,7 @@ struct ObjectTableView: View {
             if vol >= 0 { args["vol"] = vol }
             if let r = await app.run("table.set", args) { table = r }
             _ = await app.run(Cmd.projectState)   // names, printable and the list's settings marks
+            app.itemSettingsRevision &+= 1
         }
     }
     private func reset(_ obj: Int, _ vol: Int, _ key: String) {
@@ -181,12 +182,14 @@ struct ObjectTableView: View {
             if vol >= 0 { args["vol"] = vol }
             if let r = await app.run("table.reset", args) { table = r }
             _ = await app.run(Cmd.projectState)
+            app.itemSettingsRevision &+= 1
         }
     }
     private func resetAll() {
         Task {
             if let r = await app.run("table.reset", ["category": category]) { table = r }
             _ = await app.run(Cmd.projectState)
+            app.itemSettingsRevision &+= 1
         }
     }
 }

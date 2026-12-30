@@ -216,6 +216,39 @@ extension AppModel {
         } catch { report(error); return nil }
     }
 
+    /// ObjectSettings::update_settings_list: what the settings of the selection are about. With an object's row selected, all
+    /// the selected objects; else the selected parts, else the selected height ranges, of one object (D61: several are edited
+    /// together). Instance rows don't count beside those; alone they stand for their object, as does the canvas selection.
+    var settingsTarget: SettingsTarget? {
+        func rows(_ kind: String) -> [ListRow] {
+            listSelection.filter { $0.kind == kind }.sorted { ($0.obj, $0.vol, $0.range.first ?? 0) < ($1.obj, $1.vol, $1.range.first ?? 0) }
+        }
+        func objectTarget(_ ids: [Int]) -> SettingsTarget? {
+            let all = objects.filter { ids.contains($0.id) }.map { SettingsTarget(obj: $0.id, vol: nil, title: $0.name) }
+            return .together(all, title: "\(all.count) objects")
+        }
+        if let t = objectTarget(rows("object").map(\.obj)) { return t }
+        for kind in ["part", "layer"] {
+            let r = rows(kind)
+            guard let first = r.first, let o = objects.first(where: { $0.id == first.obj }) else { continue }
+            guard r.allSatisfy({ $0.obj == o.id }) else { return nil }
+            let items = r.compactMap { row -> SettingsTarget? in
+                if kind == "part" {
+                    return o.parts.first { $0.id == row.vol }.map { SettingsTarget(obj: o.id, vol: $0.id, title: "\(o.name) ▸ \($0.name)") }
+                }
+                return o.ranges.first { [$0.min, $0.max] == row.range }.map { SettingsTarget(obj: o.id, vol: nil, title: Self.rangeName($0), range: row.range) }
+            }
+            if let t = SettingsTarget.together(items, title: "\(o.name) ▸ \(items.count) \(kind == "part" ? "parts" : "height ranges")") { return t }
+        }
+        return objectTarget(listSelection.isEmpty ? Array(selection) : listSelection.map(\.obj))
+    }
+
+    /// D60: a value set or reset in an item's settings: the list's counts, the stale slices, the prime tower on the canvas.
+    func itemSettingsChanged() {
+        itemSettingsRevision &+= 1
+        Task { _ = await run(Cmd.projectState); redraw.send() }
+    }
+
     func deletePart(obj: Int, vol: Int) {
         Task {
             _ = await run(Cmd.selectionSet, ["items": [["obj": obj, "inst": 0, "vol": vol]]])

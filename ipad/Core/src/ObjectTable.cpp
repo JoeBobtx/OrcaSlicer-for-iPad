@@ -40,11 +40,18 @@ json value_of(const DynamicPrintConfig &global, const ModelObject *mo, const Mod
 {
     const ModelConfig *local = mv ? &mv->config : &mo->config;
     overridden = local->has(key);
-    const ConfigOption *opt = local->has(key) ? local->option(key) : nullptr;
-    if (!opt && mv && mo->config.has(key)) opt = mo->config.option(key);   // a part shows its object's value as default
+    // a per-nozzle value shows its first nozzle's, which an item may leave to its parent (nil)
+    auto own = [&key](const ModelConfig &c) -> const ConfigOption * {
+        const ConfigOption *o = c.has(key) ? c.option(key) : nullptr;
+        auto *v = dynamic_cast<const ConfigOptionVectorBase *>(o);
+        return v && (v->empty() || v->is_nil(size_t(0))) ? nullptr : o;
+    };
+    const ConfigOption *opt = own(*local);
+    if (!opt && mv) opt = own(mo->config);   // a part shows its object's value as default
     if (!opt) opt = global.option(key);
     if (!opt) return nullptr;
     if (key == "brim_type") return opt->serialize();
+    if (auto *v = dynamic_cast<const ConfigOptionVectorBase *>(opt); v && !v->empty()) return v->vserialize().front();
     if (auto *p = dynamic_cast<const ConfigOptionPercent *>(opt)) return p->value;
     if (auto *f = dynamic_cast<const ConfigOptionFloat *>(opt)) return f->value;
     if (auto *i = dynamic_cast<const ConfigOptionInt *>(opt)) return i->value;
@@ -133,7 +140,7 @@ json table_set(const json &a)
         const json &v = a.at("value");
         const std::string value = v.is_string() ? v.get<std::string>() : v.is_boolean() ? std::string(v.get<bool>() ? "1" : "0")
                                 : v.is_number_integer() ? std::to_string(v.get<long long>()) : float_to_string_decimal_point(v.get<double>());
-        core.call("objconfig.set", {{"obj", oi}, {"vol", vi}, {"key", key}, {"value", value}});
+        core.call("objconfig.set", {{"obj", oi}, {"vol", vi}, {"key", key}, {"value", value}, {"checks", false}});
     }
     return table_get(a);
 }

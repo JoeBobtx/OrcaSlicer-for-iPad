@@ -85,6 +85,7 @@ enum Cmd {
     static let objconfigCategories = "objconfig.categories" // {obj, vol? | range} -> {item, categories: [{category, keys: [{key, label, set}]}]}
     static let objconfigAdd      = "objconfig.add"       // {obj, vol? | range, keys} -> as objconfig.get ("Add Settings")
     static let objconfigDelete   = "objconfig.delete"    // {obj, vol? | range, keys} -> as objconfig.get ("Delete Settings")
+    static let objconfigReset    = "objconfig.reset"     // {obj, vol? | range, key, all?} (key "" with all) -> as objconfig.get (D60: attach to the global value)
     static let objectReload      = "object.reload"       // {located?} -> project.state (+ missing: [{source, name}])
     static let printerBedShape   = "printer.bed_shape"   // {} -> {type: rectangle|circle|custom, size, origin | diameter, points, texture, model}
     static let bedshapeLoadSTL   = "bedshape.load_stl"   // {path, name?} -> {result: [[x, y]]} (BedShapePanel::load_stl)

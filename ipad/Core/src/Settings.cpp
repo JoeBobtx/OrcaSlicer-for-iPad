@@ -1086,6 +1086,40 @@ static ModelConfig *item_config(const json &a, bool &is_part)
     return &m.objects[o]->config;
 }
 
+// D61: the items a settings command is for: one ({"obj", "vol"?, "range"?}), or several chosen together ("items": a list of
+// those) as ObjectSettings::update_settings_list allows them: objects, or parts / height ranges of one object
+struct ItemSelection
+{
+    std::vector<json>          at;    // each item's own arguments
+    std::vector<ModelConfig *> own;   // each item's own values, in the same order
+    bool is_part = false, is_layer = false;
+};
+
+static ItemSelection selected_items(const json &a)
+{
+    ItemSelection s;
+    auto add = [&s](const json &at) {
+        bool is_part = false;
+        ModelConfig *own = item_config(at, is_part);
+        const bool is_layer = is_layer_item(at);
+        if (s.own.empty()) {
+            s.is_part = is_part;
+            s.is_layer = is_layer;
+        } else if (is_part != s.is_part || is_layer != s.is_layer)
+            throw CommandError("the items are not of one kind");
+        else if (is_part && at.at("obj") != s.at.front().at("obj"))
+            throw CommandError("the items are not of one object");
+        if (std::find(s.own.begin(), s.own.end(), own) != s.own.end()) return;
+        s.at.push_back(at);
+        s.own.push_back(own);
+    };
+    if (a.contains("items") && a["items"].is_array() && !a["items"].empty())
+        for (const json &at : a["items"]) add(at);
+    else
+        add(a);
+    return s;
+}
+
 static std::vector<std::string> item_keys(bool is_part, bool is_layer = false)
 {
     // TabPrintModel: intersect(Preset::print_options(), keys); TabPrintLayer: layer_height + the region keys
@@ -1116,31 +1150,139 @@ public:
 };
 #include "slic3r/GUI/ObjSettings.inc"
 
+// one value for each nozzle variant (print_options_with_variant): an item may override it for some nozzles only
+static const ConfigOptionVectorBase *variant_vector(const std::string &key, const ConfigOption *opt)
+{
+    return print_options_with_variant.count(key) ? dynamic_cast<const ConfigOptionVectorBase *>(opt) : nullptr;
+}
+
+// the column of an item's per-nozzle value that covers nozzle i: a value with one column covers every nozzle
+// (set_variant_override), a nil column none (-1)
+static int own_column(const ConfigOptionVectorBase &own, size_t i)
+{
+    const size_t c = own.size() == 1 ? 0 : i;
+    return c < own.size() && !own.is_nil(c) ? int(c) : -1;
+}
+
+// TabPrintModel::update_model_config: an item's own values over its parent's, nozzle by nozzle for the per-nozzle ones
+static void apply_item_config(DynamicPrintConfig &config, const ModelConfig &own)
+{
+    for (const std::string &k : own.keys()) {
+        const auto *from = variant_vector(k, own.option(k));
+        auto       *to   = from ? dynamic_cast<ConfigOptionVectorBase *>(config.option(k)) : nullptr;
+        if (!to || to->empty()) {
+            config.apply_only(own.get(), {k}, true);
+            continue;
+        }
+        for (size_t i = 0; i < to->size(); ++i)
+            if (const int c = own_column(*from, i); c >= 0) to->set_at(from, i, size_t(c));
+    }
+}
+
+// the values an item starts from: the process preset's, for a part or a range with its object's over them
+static DynamicPrintConfig item_parent_config(const json &a, bool is_part)
+{
+    DynamicPrintConfig config = Core::get().preset_bundle->prints.get_edited_preset().config;
+    if (is_part) apply_item_config(config, Plater::get().model().objects[a.at("obj").get<int>()]->config);
+    return config;
+}
+
+// TabPrintModel::update_model_config: the parent tab's config, then the items' own values (a part shows its object's values
+// as its defaults). Where several items do not all print with the same value (m_null_keys, here "mixed": "key", or "key#i"
+// for one nozzle), it is that of the last item that differs from the parent (diff_config), so that the checks and the
+// options depending on it see a value in use; apply_null_fff_config then has its own for a few keys
+static DynamicPrintConfig items_config(const ItemSelection &s, const std::vector<std::string> &keys, std::vector<std::string> *mixed = nullptr)
+{
+    const DynamicPrintConfig parent = item_parent_config(s.at.front(), s.is_part);
+    DynamicPrintConfig config = parent;
+    apply_item_config(config, *s.own.front());
+    if (s.own.size() < 2) return config;
+    const DynamicPrintConfig first = config;
+    DynamicPrintConfig diff = parent;                       // diff_config over the parent
+    std::set<std::string> plain;                            // the mixed keys without a nozzle
+    std::set<std::pair<std::string, size_t>> columns;       // the mixed nozzles of the others
+    for (const ModelConfig *local : s.own) {
+        DynamicPrintConfig item = parent;
+        apply_item_config(item, *local);
+        for (const std::string &k : keys) {
+            const ConfigOption *x = first.option(k), *y = item.option(k), *up = parent.option(k);
+            if (!x || !y || !up) continue;
+            const auto *vx = variant_vector(k, x), *vy = variant_vector(k, y), *vp = variant_vector(k, up);
+            if (vx && vy && vp && vx->nullable() && vx->size() == vy->size() && vx->size() == vp->size()) {
+                if (*x == *y && *y == *up) continue;
+                const std::vector<std::string> sx = vx->vserialize(), sy = vy->vserialize(), sp = vp->vserialize();
+                for (size_t i = 0; i < sy.size(); ++i) {
+                    if (sy[i] != sp[i]) static_cast<ConfigOptionVectorBase *>(diff.option(k))->set_at(vy, i, i);
+                    if (sy[i] != sx[i]) columns.emplace(k, i);
+                }
+            } else {
+                if (*y != *up) diff.apply_only(item, {k}, true);
+                if (*y != *x) plain.insert(k);
+            }
+        }
+    }
+    const std::vector<std::string> null_keys(plain.begin(), plain.end());
+    config.apply_only(diff, null_keys, true);
+    for (const auto &[k, i] : columns) static_cast<ConfigOptionVectorBase *>(config.option(k))->set_at(diff.option(k), i, i);
+    std::map<ObjectBase *, ModelConfig *> own;   // only the values are read (update_settings_list casts a range the same way)
+    for (ModelConfig *c : s.own) own.emplace(reinterpret_cast<ObjectBase *>(c), c);
+    Toggles t;
+    make_manipulation(t, &config).apply_null_fff_config(&config, null_keys, own);
+    if (mixed) {
+        *mixed = null_keys;
+        for (const auto &[k, i] : columns) mixed->push_back(k + "#" + std::to_string(i));
+        std::sort(mixed->begin(), mixed->end());
+    }
+    return config;
+}
+
+// TabPrintModel::on_value_change / on_roll_back_value for one nozzle: only column idx of the item's own value is set
+// from columns, or goes back to nil (inherited); the key goes once no column is left
+static void set_own_column(ModelConfig &own, const std::string &key, const ConfigOptionVectorBase &columns, size_t idx, bool set)
+{
+    const auto *old = own.has(key) ? variant_vector(key, own.option(key)) : nullptr;
+    std::unique_ptr<ConfigOptionVectorBase> vec(static_cast<ConfigOptionVectorBase *>((old && !old->empty() ? *old : columns).clone()));
+    if (old && !old->empty())
+        vec->resize(columns.size());
+    else
+        for (size_t i = 0; i < vec->size(); ++i) vec->set_at_to_nil(i);
+    if (set)
+        vec->set_at(&columns, idx, idx);
+    else
+        vec->set_at_to_nil(idx);
+    if (vec->is_nil())
+        own.erase(key);
+    else
+        own.set_key_value(key, vec.release());
+}
+
 static json item_state(const json &a)
 {
     Core &core = Core::get();
-    bool is_part = false;
-    ModelConfig *local = item_config(a, is_part);
-    std::vector<std::string> keys = item_keys(is_part, is_layer_item(a));
-    // TabPrintModel::update_model_config: the parent tab's config, then the local values
-    DynamicPrintConfig config = core.preset_bundle->prints.get_edited_preset().config;
-    // the object an item belongs to applies first (a part shows its object's values as its defaults)
-    if (is_part) {
-        const ModelObject *mo = Plater::get().model().objects[a.at("obj").get<int>()];
-        config.apply(mo->config.get(), true);
-    }
-    config.apply(local->get(), true);
+    const ItemSelection items = selected_items(a);
+    const std::vector<std::string> keys = item_keys(items.is_part, items.is_layer);
+    std::vector<std::string> mixed;
+    DynamicPrintConfig config = items_config(items, keys, &mixed);
     Toggles t;
     auto cm = make_manipulation(t, &config);
     cm.set_is_BBL_Printer(core.preset_bundle->is_bbl_vendor());
-    cm.toggle_print_fff_options(&config, 0, true);
+    cm.toggle_print_fff_options(&config, settings_variant_index(Preset::TYPE_PRINT), false);
     json values = json::object(), overridden = json::array();
     for (const std::string &k : keys)
         if (const ConfigOption *opt = config.option(k)) values[k] = value_json(opt);
     json overrides = json::array();   // round 6: the item's own keys with their labels (the object list's settings item)
-    for (const std::string &k : local->keys())
-        if (std::binary_search(keys.begin(), keys.end(), k)) {
-            overridden.push_back(k);
+    std::set<std::string> own_keys, own_ids;   // m_all_keys: what any of the items has its own value for
+    for (const ModelConfig *local : items.own)
+        for (const std::string &k : local->keys()) {
+            if (!std::binary_search(keys.begin(), keys.end(), k)) continue;
+            const auto *own = variant_vector(k, local->option(k)), *all = own ? variant_vector(k, config.option(k)) : nullptr;
+            if (all && own->nullable()) {   // variant_keys: "key#i" for each nozzle the item has its own value for
+                for (size_t i = 0; i < all->size(); ++i)
+                    if (const std::string id = k + "#" + std::to_string(i); own_column(*own, i) >= 0 && own_ids.insert(id).second)
+                        overridden.push_back(id);
+            } else if (own_ids.insert(k).second)
+                overridden.push_back(k);
+            if (!own_keys.insert(k).second) continue;
             const ConfigOptionDef *def = print_config_def.get(k);
             overrides.push_back({{"key", k}, {"label", def ? translate(def->label.empty() ? def->full_label : def->label) : k},
                                  {"category", def ? translate(def->category) : std::string()}});
@@ -1148,7 +1290,9 @@ static json item_state(const json &a)
     return {{"type", "print"},
             {"preset", core.preset_bundle->prints.get_edited_preset().name},
             {"label", core.preset_bundle->prints.get_edited_preset().label(false)},
-            {"item", is_layer_item(a) ? "layer" : is_part ? "part" : "object"},
+            {"item", items.is_layer ? "layer" : items.is_part ? "part" : "object"},
+            {"items", items.own.size()},
+            {"mixed", mixed},
             {"dirty", json::array()},
             {"sys_diff", overridden},
             {"overrides", overrides},
@@ -1162,23 +1306,60 @@ static json item_state(const json &a)
             {"extruders", core.preset_bundle->printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter")->size()}};
 }
 
-// TabPrintModel::on_value_change
+// TabPrintModel::on_value_change: the value goes to the item (to each of several), then TabPrint's checks run on what the item prints with
+// ("checks": false leaves them out, for the object table). What they change besides is stored where it belongs, as
+// TabPrintModel::reload_config does: with the item (each of several), else with its object, else in the process preset
 static json item_set(const json &a)
 {
     Core &core = Core::get();
     Plater &p = Plater::get();
-    bool is_part = false;
-    ModelConfig *local = item_config(a, is_part);
+    const ItemSelection items = selected_items(a);
     const std::string key = str_arg(a, "key");
-    std::vector<std::string> keys = item_keys(is_part, is_layer_item(a));
+    const std::vector<std::string> keys = item_keys(items.is_part, items.is_layer);
     if (!std::binary_search(keys.begin(), keys.end(), key)) throw CommandError("not an object setting: " + key);
+    const int idx = a.value("index", -1);
+    DynamicPrintConfig config = items_config(items, keys);
+    set_value(config, key, a.at("value"), idx);   // throws on a bad value, before anything changes
     p.take_snapshot((boost::format("Change Option %s") % key).str());
-    DynamicPrintConfig config = core.preset_bundle->prints.get_edited_preset().config;
-    config.apply(local->get(), true);
-    set_value(config, key, a.at("value"), a.value("index", -1));
-    local->apply_only(config, {key});
-    local->touch();
+
+    const DynamicPrintConfig entered = config;
+    if (a.value("checks", true)) {
+        Toggles t;
+        auto cm = make_manipulation(t, &config);
+        cm.set_is_BBL_Printer(core.preset_bundle->is_bbl_vendor());
+        if (key == "layer_height") cm.check_layer_height(&config);   // Tab::on_value_change
+        cm.update_print_fff_config(&config, false, false);
+    }
+
+    const auto *columns = variant_vector(key, config.option(key));
+    for (ModelConfig *local : items.own)
+        if (columns && columns->nullable() && idx >= 0 && size_t(idx) < columns->size())
+            set_own_column(*local, key, *columns, size_t(idx), true);
+        else
+            local->apply_only(config, {key});
+    bool preset_changed = false;
+    const std::vector<std::string> object_keys = item_keys(false);
+    for (const std::string &k : config.diff(entered)) {
+        if (k == key) continue;
+        if (std::binary_search(keys.begin(), keys.end(), k))
+            for (ModelConfig *local : items.own) local->apply_only(config, {k});
+        else if (items.is_part && std::binary_search(object_keys.begin(), object_keys.end(), k)) {
+            ModelConfig &object = p.model().objects[items.at.front().at("obj").get<int>()]->config;
+            object.apply_only(config, {k});
+            object.touch();
+        } else {
+            core.preset_bundle->prints.get_edited_preset().config.apply_only(config, {k});
+            preset_changed = true;
+        }
+    }
+    for (ModelConfig *local : items.own) local->touch();
     p.changed();
+    if (preset_changed) {
+        core.preset_bundle->prints.update_dirty();
+        core.invalidate_full_config();
+        invalidate_plate_slices();
+        Host::event("presets", presets_state());
+    }
     return item_state(a);
 }
 
@@ -1214,8 +1395,7 @@ static json item_add(const json &a)
     ModelConfig *local = item_config(a, is_part);
     const bool is_layer = is_layer_item(a);
     const std::vector<std::string> keys = item_keys(is_part, is_layer);
-    DynamicPrintConfig config = core.preset_bundle->prints.get_edited_preset().config;
-    if (is_part || is_layer) config.apply(p.model().objects.at(a.at("obj").get<int>())->config.get(), true);
+    const DynamicPrintConfig config = item_parent_config(a, is_part);
     std::vector<std::string> add;
     for (const auto &k : a.at("keys")) {
         const std::string key = k.get<std::string>();
@@ -1257,24 +1437,39 @@ static json item_delete(const json &a)
     return item_state(a);
 }
 
+// one item's part of item_reset
+static void reset_item(const json &at, ModelConfig &local, bool is_part, const std::string &key, bool all)
+{
+    if (all) {   // TabPrintModel::reset_model_config
+        for (auto &k : item_keys(is_part, is_layer_item(at))) if (local.has(k)) local.erase(k);
+    } else {
+        const size_t      hash  = key.find('#');
+        const std::string plain = key.substr(0, hash);
+        const DynamicPrintConfig parent = item_parent_config(at, is_part);
+        const auto *own = hash == std::string::npos || !local.has(plain) ? nullptr : variant_vector(plain, local.option(plain));
+        const auto *columns = own && own->nullable() ? variant_vector(plain, parent.option(plain)) : nullptr;
+        const int   idx = columns ? std::atoi(key.c_str() + hash + 1) : -1;
+        if (columns && idx >= 0 && size_t(idx) < columns->size())
+            set_own_column(local, plain, *columns, size_t(idx), false);   // this nozzle's value only
+        else
+            local.erase(plain);
+    }
+    if (is_layer_item(at) && !local.has("layer_height")) {
+        // TabPrintLayer::notify_changed: a range always has its layer height, the object's by default
+        const ModelObject *mo = Plater::get().model().objects[at.at("obj").get<int>()];
+        const double lh = mo->config.has("layer_height") ? mo->config.opt_float("layer_height")
+                                                          : Core::get().preset_bundle->prints.get_edited_preset().config.opt_float("layer_height");
+        local.set_key_value("layer_height", new ConfigOptionFloat(lh));
+    }
+}
+
 static json item_reset(const json &a)
 {
     Plater &p = Plater::get();
-    bool is_part = false;
-    ModelConfig *local = item_config(a, is_part);
+    const ItemSelection items = selected_items(a);
     const std::string key = str_arg(a, "key");
     p.take_snapshot(std::string("Reset Options"));
-    if (a.value("all", false)) {   // TabPrintModel::reset_model_config
-        for (auto &k : item_keys(is_part, is_layer_item(a))) if (local->has(k)) local->erase(k);
-    } else
-        local->erase(key.substr(0, key.find('#')));
-    if (is_layer_item(a) && !local->has("layer_height")) {
-        // TabPrintLayer::notify_changed: a range always has its layer height, the object's by default
-        const ModelObject *mo = Plater::get().model().objects[a.at("obj").get<int>()];
-        const double lh = mo->config.has("layer_height") ? mo->config.opt_float("layer_height")
-                                                          : Core::get().preset_bundle->prints.get_edited_preset().config.opt_float("layer_height");
-        local->set_key_value("layer_height", new ConfigOptionFloat(lh));
-    }
+    for (size_t n = 0; n < items.own.size(); ++n) reset_item(items.at[n], *items.own[n], items.is_part, key, a.value("all", false));
     p.changed();
     return item_state(a);
 }

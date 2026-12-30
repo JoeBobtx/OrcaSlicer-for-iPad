@@ -210,16 +210,8 @@ extension MainViewController {
         case "replace": presentReplacePicker(all: false)        // Replace with 3D file...
         case "replace_all": presentReplacePicker(all: true)     // Replace all with 3D files...
         case "object_table": actions.openObjectTable()   // Edit in Parameter Table (ObjectTableDialog)
-        case "objects_mode":   // Edit Process Settings: the selected object's own settings
-            if let id = app.selection.sorted().first, let o = app.objects.first(where: { $0.id == id }) {
-                // a part's menu: the part's own settings (GUI_ObjectSettings' tab for itVolume)
-                let part = app.selectionItems.count == 1 ? app.selectionItems[0][2] : -1
-                if let p = o.parts.first(where: { $0.id == part }) {
-                    actions.editObjectSettings(SettingsTarget(obj: o.id, vol: p.id, title: "\(o.name) ▸ \(p.name)"))
-                } else {
-                    actions.editObjectSettings(SettingsTarget(obj: o.id, vol: nil, title: o.name))
-                }
-            }
+        case "objects_mode":   // Edit Process Settings: the selected items' own settings
+            if let t = app.settingsTarget { actions.editObjectSettings(t) }
         case "labels": app.redraw.send()
         // T38: the filament menu's Edit / the slot's edit button (filaments.edit bound the slot): its Filament settings.
         case "filament_settings": showSettings(.filament)

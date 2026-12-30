@@ -62,6 +62,7 @@ extension ScriptedFlow {
             var ok = false, note = "no object"
             if let o = app.objects.first {
                 let n0 = o.parts.count
+                vc.win.processObjectsMode = false   // the sheet's editor alone
                 app.addPart(obj: o.id, type: "modifier", shape: "Cube")
                 _ = await wait(6) { (app.objects.first?.parts.count ?? 0) == n0 + 1 }
                 if let p = app.objects.first?.parts.last, n0 + 1 == app.objects.first?.parts.count {
@@ -75,11 +76,11 @@ extension ScriptedFlow {
                     }
                     let item = actions(vc.menuElements(await app.menuItems())).first { $0.accessibilityIdentifier == "menu-edit_process" }
                     item?.performWithSender(nil, target: nil)
-                    let up = await wait(5) { vc.topPresenter.view.accessibilityIdentifier == "objectSettings" && on("objsetting-delete-\(key)") }
+                    let up = await wait(5) { vc.topPresenter.view.accessibilityIdentifier == "objectSettings" && on("reset-\(key)") }
                     await screen("t47-part-process")
                     let objHas = JSON.array(await app.objconfig(Cmd.objconfigGet, object, [:]) ?? [:], "overrides").contains { JSON.string($0, "key") == key }
-                    _ = FlowTargets.shared.activate("objsetting-delete-\(key)")
-                    let gone = await wait(4) { !on("objsetting-delete-\(key)") }
+                    _ = FlowTargets.shared.activate("reset-\(key)")
+                    let gone = await wait(4) { !on("reset-\(key)") }
                     let left = JSON.array(await app.objconfig(Cmd.objconfigGet, part, [:]) ?? [:], "overrides").contains { JSON.string($0, "key") == key }
                     await closeAll()
                     app.deletePart(obj: o.id, vol: p.id)

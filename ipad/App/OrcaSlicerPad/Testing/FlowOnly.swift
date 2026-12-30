@@ -126,6 +126,8 @@ extension ScriptedFlow {
         FlowGroup(name: "t53", steps: t53Steps, run: partCT53),
         FlowGroup(name: "t41", steps: t41Steps, run: partCT41),
         FlowGroup(name: "t47", steps: t47Steps, run: partCT47),
+        FlowGroup(name: "d60", steps: d60Steps, run: partCD60),
+        FlowGroup(name: "d61", steps: d61Steps, run: partCD61),
         FlowGroup(name: "t34", steps: t34Steps, run: partCT34),
         FlowGroup(name: "save", steps: saveSteps, run: partCSave),
         FlowGroup(name: "page-trust", steps: pageTrustSteps, run: partCPageTrust),

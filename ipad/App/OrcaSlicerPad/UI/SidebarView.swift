@@ -69,7 +69,7 @@ struct SidebarView: View {
         // No bar sits above the docked sidebar, so no top scroll-edge blur (iOS 26).
         .scrollEdgeEffectHidden(true, for: .top)
         // A scroll closes an option's tooltip (a trackpad scroll does not dismiss the popover itself).
-        .onScrollPhaseChange { _, phase in if phase != .idle { app.settings.openTip = nil } }
+        .onScrollPhaseChange { _, phase in if phase != .idle { app.settings.openTip = nil; app.settings.scrolled.send() } }
         .controlSize(d.controlSize)
         .background(Theme.sidebarBackground)
         .overlay(alignment: .trailing) { Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5) }
@@ -473,6 +473,8 @@ struct SidebarView: View {
     /// A plain tap on the row that is already the list's only selection starts editing its name (object and part rows,
     /// not in Preview), as a click on a selected wx item does.
     private func listTap(_ row: ListRow) {
+        // A value still being typed goes to its own item before another one's settings show (wx: the field's kill focus).
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let mods = TouchModifiers.current
         win.searchPlate = nil
         if mods.isDisjoint(with: [.command, .control, .shift]), app.listSelection == [row], row.kind == "object" || row.kind == "part",
@@ -939,10 +941,10 @@ struct SidebarView: View {
         .accessibilityIdentifier("settings-\(t.id)")
     }
 
-    /// The Process panel in Objects mode: the selected object's own settings, inline.
+    /// The Process panel in Objects mode: the selected item's settings, inline (a single height range's are in its panel above).
     @ViewBuilder private func objectSettingsPanel(_ d: Density) -> some View {
-        if let id = app.selection.sorted().first, let o = app.objects.first(where: { $0.id == id }) {
-            ObjectSettingsContent(target: SettingsTarget(obj: o.id, vol: nil, title: o.name)).padding(d.pad)
+        if let t = app.settingsTarget {
+            if t.range == nil || !t.others.isEmpty || win.tab == .preview { ObjectSettingsContent(target: t).padding(d.pad) }
         } else {
             Text("Select an object to edit its own settings.").font(.system(size: d.smallFont)).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(d.pad)

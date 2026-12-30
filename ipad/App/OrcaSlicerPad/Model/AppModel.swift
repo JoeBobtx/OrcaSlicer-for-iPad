@@ -611,6 +611,8 @@ final class AppModel: ObservableObject {
     /// Counts undo / redo replies: a tool that keeps its own copy of the edited volume (the Text tool) reads it again,
     /// as the desktop's gizmos do in data_changed(is_serializing).
     @Published var undoRevision = 0
+    /// Counts the values set or reset in any item's settings: every open editor of that item reads them again.
+    @Published var itemSettingsRevision = 0
     /// The Move / Rotate / Scale panel's coordinate system: "world", "instance" (Object) or "local" (Part);
     /// "" until the open tool's default_coords is read.
     @Published var gizmoCoords = ""

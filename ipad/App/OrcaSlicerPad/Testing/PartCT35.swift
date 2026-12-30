@@ -40,7 +40,7 @@ extension ScriptedFlow {
         func anyView(_ id: String) -> UIView? {
             vc.view.window.flatMap { w in allViews(w).first { $0.accessibilityIdentifier == id && !($0 is UIWindow) && $0.bounds.height > 0 } }
         }
-        func field(_ id: String) -> UITextField? { anyView(id) as? UITextField }
+        func field(_ id: String) -> UITextField? { id.hasPrefix("own-") ? settingField(String(id.dropFirst(4)), vc) : anyView(id) as? UITextField }
         func shown(_ id: String) -> Bool { vc.view.window.flatMap { FlowTargets.shared.frame(id, in: $0) } != nil }
         var lastHit = ""
         /// A SwiftUI control's tap: scrolled into view, on screen and uncovered, then its own action.
@@ -76,7 +76,8 @@ extension ScriptedFlow {
             _ = await wait(2) { f.isFirstResponder }
             if f.isFirstResponder { f.selectAll(nil); f.insertText(text) } else { f.text = text }
             let typed = f.text ?? ""
-            _ = f.delegate?.textFieldShouldReturn?(f)
+            if id.hasPrefix("own-") { await settle(200); f.resignFirstResponder() }   // a SwiftUI field: the text first reaches its binding
+            else { _ = f.delegate?.textFieldShouldReturn?(f) }
             await settle(300)
             return "\(id) \"\(typed)\""
         }
@@ -221,12 +222,12 @@ extension ScriptedFlow {
                 // A range row: that range alone (no buttons) and its own settings; its layer height through objconfig.
                 let t2 = await tapRow("range-tap-\(benchy)-1")
                 let single = await wait(4) { app.listSelection == [.layer(benchy, [5, 5.5])] }
-                _ = await wait(4) { field("objsetting-field-layer_height") != nil }
+                _ = await wait(4) { field("own-layer_height") != nil }
                 let alone = field("range-min-\(benchy)-1") != nil && !shown("range-add-\(benchy)-1") && !shown("range-delete-\(benchy)-1")
                     && field("range-min-\(benchy)-0") == nil
-                let lh0 = field("objsetting-field-layer_height")?.text ?? "-"
+                let lh0 = field("own-layer_height")?.text ?? "-"
                 await screen("t35-one-range")
-                let k5 = await type("objsetting-field-layer_height", "0.12")
+                let k5 = await type("own-layer_height", "0.12")
                 var lh: [Double] = []
                 for _ in 0..<8 {
                     lh = (await layers()).map { JSON.double($0, "layer_height", -1) }
@@ -238,7 +239,7 @@ extension ScriptedFlow {
                 let k6 = await type("range-max-\(benchy)-1", "6")
                 let follow = await wait(5) { ranges() == [[0, 1.5], [5, 6]] && app.listSelection == [.layer(benchy, [5, 6])] }
                 _ = await wait(3) { field("range-max-\(benchy)-1")?.text == "6" }
-                let still = field("range-max-\(benchy)-1")?.text == "6" && field("objsetting-field-layer_height")?.text == "0.12"
+                let still = field("range-max-\(benchy)-1")?.text == "6" && field("own-layer_height")?.text == "0.12"
                 let oneOK = t2 && single && alone && heightOK && follow && still
                 notes.append("range row \(t2) → list \(app.listSelection.map { "\($0.kind) \($0.range)" }) \(single), alone \(alone), layer_height \(lh0); \(k5) → core \(lh) \(heightOK); \(k6) → \(fmt(ranges())) followed \(follow), fields \(still)")
 

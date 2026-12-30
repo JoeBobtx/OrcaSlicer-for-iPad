@@ -46,9 +46,9 @@ final class SettingsStore: ObservableObject {
     }
 
     struct Line: Identifiable {
-        let id: String
+        var id: String
         let label: String?        // a multi-option line's own label ("Overhang speed")
-        let fields: [Field]
+        var fields: [Field]
         let isCode: Bool
         let fullWidth: Bool
         let separator: Bool
@@ -67,14 +67,14 @@ final class SettingsStore: ObservableObject {
         let id: String
         let title: String
         let icon: String?
-        let lines: [Line]
+        var lines: [Line]
     }
 
     struct Page: Identifiable, Hashable {
         let id: String
         let title: String
         let icon: String?
-        let groups: [Group]
+        var groups: [Group]
         static func == (a: Page, b: Page) -> Bool { a.id == b.id }
         func hash(into h: inout Hasher) { h.combine(id) }
     }
@@ -94,6 +94,8 @@ final class SettingsStore: ObservableObject {
         var labels: [String: String] = [:]
         var dirty: Set<String> = []
         var sysDiff: Set<String> = []
+        /// D61 objconfig.* `mixed`: options ("key", "key#i") that several items edited together do not agree on.
+        var mixed: Set<String> = []
         var enabled: [String: Bool] = [:]
         var visible: [String: Bool] = [:]
         var reasons: [String: String] = [:]
@@ -203,7 +205,7 @@ final class SettingsStore: ObservableObject {
     /// The page whose lines list `key` (Tab::activate_option looks through the pages in order).
     func page(of key: String, _ kind: Kind) -> Page? {
         let k = key.split(separator: "#").first.map(String.init) ?? key
-        return pages[kind]?.first { !isHidden(kind, $0) && $0.groups.contains { $0.lines.contains { $0.custom == k || $0.fields.contains { $0.key == k } } } }
+        return pages[kind]?.first { $0.id != Self.frequentPage && !isHidden(kind, $0) && $0.groups.contains { $0.lines.contains { $0.custom == k || $0.fields.contains { $0.key == k } } } }
     }
 
     /// Whether the option's line shows in the current mode and by the option rules (else the desktop says
@@ -215,7 +217,108 @@ final class SettingsStore: ObservableObject {
 
     init(engine: Engine) {
         self.engine = engine
+        item = nil
+        presets = nil
         loadLayout()
+    }
+
+    // MARK: D60: an item's own settings (2.5.4 TabPrintModel: TabPrintObject, TabPrintPart, TabPrintLayer)
+
+    /// The object, part or height range this store edits; nil: the presets. The Process pages then show every option
+    /// the item may have, with the value that applies to it (the process preset's, or the item's own, marked).
+    let item: SettingsTarget?
+    /// The presets' store, whose schema and mode an item's editor follows.
+    private let presets: SettingsStore?
+    /// All Process pages, before the options the item can't have are left out.
+    private var itemLayout: [Page] = []
+    /// TabPrintModel::build's first page. Its options are on their own pages too, so search and jumps skip it.
+    static let frequentPage = "print.frequent"
+    /// After an edit of the item, also when its editor is already gone (a value sent on leaving it).
+    var itemChanged: (() -> Void)?
+    /// The flow's probe: the item editor last shown.
+    static weak var shownItem: SettingsStore?
+    private static let frequentKeys = ["layer_height", "sparse_infill_density", "wall_loops", "enable_support"]
+
+    init(item: SettingsTarget, of presets: SettingsStore) {
+        engine = presets.engine
+        self.item = item
+        self.presets = presets
+        customDefs = presets.customDefs
+        schema = presets.schema
+        mode = presets.mode
+        modeSent = true
+        report = presets.report
+        onUnavailable = presets.onUnavailable
+    }
+
+    private func loadItem() async {
+        guard let presets else { return }
+        await presets.loadSchema()
+        if !presets.modeSent { await presets.sendMode(presets.mode, reload: false) }
+        await presets.modeTask?.value   // a mode just picked has reached the core
+        if schema.isEmpty { schema = presets.schema }
+        if mode != presets.mode { mode = presets.mode }
+        if itemLayout.isEmpty { await loadLayout(from: engine, .print) }
+        let page = variants[.print]?.page   // the nozzle switch's columns, for the page its bar shows
+        if let v = await itemVariant(page: page), variants[.print]?.page == page { variants[.print] = v }
+        await callItem(Cmd.objconfigGet)
+    }
+
+    /// The Process tab's nozzle switch for an item. Its copy button and its orange tags are about the preset, so they stay out.
+    private func itemVariant(page: String?) async -> Variant? {
+        var a: [String: Any] = ["type": Kind.print.rawValue]
+        if let page { a["page"] = page }
+        guard let r = try? await engine.call(Cmd.settingsVariant, a) else { return nil }
+        var v = Variant(r, page: page)
+        v.syncShown = false
+        v.modified = []
+        return v
+    }
+
+    /// objconfig.get / set / reset for the item: each answers with all its values.
+    @discardableResult private func callItem(_ cmd: String, _ extra: [String: Any] = [:]) async -> Bool {
+        guard let item else { return false }
+        do {
+            var r = try await engine.call(cmd, item.args.merging(extra) { $1 })
+            let values = JSON.dict(r, "values")
+            var own = Set(r["sys_diff"] as? [String] ?? [])
+            // A range always holds a layer height: TabPrintLayer::update_custom_dirty marks it only when it differs from the object's.
+            let mixed = r["mixed"] as? [String] ?? []
+            if item.range != nil, !mixed.contains("layer_height"), let o = try? await engine.call(Cmd.objconfigGet, ["obj": item.obj]),
+               let a = values["layer_height"], let b = JSON.dict(o, "values")["layer_height"], "\(a)" == "\(b)" { own.remove("layer_height") }
+            r["dirty"] = Array(own)   // TabPrintModel marks every key the item holds
+            r["sys_diff"] = [String]()
+            pages[.print] = itemPages(Set(values.keys))
+            apply(.print, r)
+            lastError = nil
+            return true
+        } catch { lastError = EngineError(error, command: cmd).message; return false }
+    }
+
+    /// TabPrintModel::build: the options the item can't have go, then the empty groups and pages; "Frequent" comes first.
+    private func itemPages(_ allowed: Set<String>) -> [Page] {
+        let lines = itemLayout.flatMap(\.groups).flatMap(\.lines)
+        let frequent = Self.frequentKeys.filter(allowed.contains).map { k -> Line in
+            var l = lines.first { $0.fields.count == 1 && $0.fields[0].key == k }
+                ?? Line(id: "", label: nil, fields: [Field(key: k, index: nil)], isCode: false, fullWidth: false, separator: false, custom: nil)
+            l.id = "frequent.\(k)"
+            return l
+        }
+        let first = Page(id: Self.frequentPage, title: "Frequent", icon: nil, groups: [Group(id: "frequent", title: "", icon: nil, lines: frequent)])
+        return ([first] + itemLayout).compactMap { page in
+            var p = page
+            p.groups = page.groups.compactMap { group in
+                var g = group
+                g.lines = group.lines.compactMap { line in
+                    guard !line.separator, line.custom == nil else { return nil }
+                    var l = line
+                    l.fields = line.fields.filter { allowed.contains($0.key) }
+                    return l.fields.isEmpty ? nil : l
+                }
+                return g.lines.isEmpty ? nil : g
+            }
+            return p.groups.isEmpty ? nil : p
+        }
     }
 
     /// The core's `settings.layout` (runtime lists expanded) replaces the bundled file's pages.
@@ -226,7 +329,8 @@ final class SettingsStore: ObservableObject {
         }
         guard let r = try? await engine.call(Cmd.settingsLayout, ["type": kind.rawValue]),
               let raw = r["pages"] as? [[String: Any]], !raw.isEmpty else { return }
-        pages[kind] = Self.pages(raw, kind: kind, lists: lists)
+        let all = Self.pages(raw, kind: kind, lists: lists)
+        if item == nil { pages[kind] = all } else { itemLayout = all }
     }
 
     /// layout.lists: the option keys an "expand" line repeats its template for.
@@ -327,6 +431,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func load(_ kind: Kind) async {
+        if item != nil { await loadItem(); return }
         compatibleUnticked = compatibleUnticked.filter { !$0.hasPrefix(kind.rawValue + ".") }   // compatible_widget_reload
         await loadSchema()
         if !modeSent { await sendMode(mode, reload: false) }   // the core starts in the app's saved mode
@@ -350,6 +455,8 @@ final class SettingsStore: ObservableObject {
     /// The one option tooltip on screen (its key): a scroll, a page change or a search closes it, so
     /// a popover never stays behind detached from its row (a trackpad scroll moved the list under it).
     @Published var openTip: String?
+    /// The sidebar scrolled: an item editor's own store closes its tooltip too.
+    let scrolled = PassthroughSubject<Void, Never>()
     /// The editor instance whose row opened `openTip` (SettingsEditorView's id): only that editor's disappearing closes
     /// it, as a 2.5.1 tooltip belongs to its own control (another settings view closing leaves it). nil: opened by code.
     var openTipOwner: String?
@@ -365,12 +472,18 @@ final class SettingsStore: ObservableObject {
         // config.set calls (and two undo-able edits on the desktop's side). Skip a value already held.
         // 2.5.1 Field::get_value_by_opt_type: "N/A" typed into a nullable option's field is its nil value.
         let typed: Any = schema[f.key]?.nullable == true && "\(value)".trimmingCharacters(in: .whitespaces) == Self.naText ? "nil" : value
-        if "\(typed)" == self.value(kind, f) { return }
+        // D61: a mixed option holds no value yet, so any value is new to some of the items.
+        if !isMixed(kind, f), "\(typed)" == self.value(kind, f) { return }
         let value = await rangeChecked(f, typed)
-        if "\(value)" == self.value(kind, f) { return }
+        if !isMixed(kind, f), "\(value)" == self.value(kind, f) { return }
         let f = mapped(kind, f)
         var a: [String: Any] = ["type": kind.rawValue, "key": f.key, "value": value]
         if let i = f.index { a["index"] = i }
+        if item != nil {
+            a["type"] = nil
+            if await callItem(Cmd.objconfigSet, a) { itemChanged?() }
+            return
+        }
         do { apply(kind, try await engine.call(Cmd.configSet, a)); configChanged.send() }
         catch { lastError = EngineError(error, command: Cmd.configSet).message }
         if variants[kind] != nil { await loadVariant(kind, page: variants[kind]?.page) }   // its tags' orange follows
@@ -469,6 +582,10 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var variants: [Kind: Variant] = [:]
 
     func loadVariant(_ kind: Kind, page: String?) async {
+        if item != nil {
+            if let v = await itemVariant(page: page) { variants[kind] = v }
+            return
+        }
         var a: [String: Any] = ["type": kind.rawValue]
         if let page { a["page"] = page }
         if let r = try? await engine.call(Cmd.settingsVariant, a) { variants[kind] = Variant(r, page: page) }
@@ -476,6 +593,12 @@ final class SettingsStore: ObservableObject {
 
     /// A tag picked: the per-variant fields move to its column; the tab's enabled / visible states read it.
     func selectVariant(_ kind: Kind, _ selection: Int, page: String?) async {
+        if item != nil, let presets {   // one switch for the Process tab: the presets' pages follow it too
+            await presets.selectVariant(kind, selection, page: page)
+            await loadVariant(kind, page: page)
+            await callItem(Cmd.objconfigGet)
+            return
+        }
         var a: [String: Any] = ["type": kind.rawValue, "selection": selection]
         if let page { a["page"] = page }
         do {
@@ -537,11 +660,19 @@ final class SettingsStore: ObservableObject {
     }
 
     func reset(_ kind: Kind, _ key: String) async {
+        if item != nil {   // TabPrintModel::on_value_change: the key leaves the item's config
+            if await callItem(Cmd.objconfigReset, ["key": key]) { itemChanged?() }
+            return
+        }
         do { apply(kind, try await engine.call(Cmd.configReset, ["type": kind.rawValue, "key": key])); configChanged.send() }
         catch { lastError = EngineError(error, command: Cmd.configReset).message }
     }
 
     func discard(_ kind: Kind) async {
+        if item != nil {   // TabPrintModel::reset_model_config
+            if await callItem(Cmd.objconfigReset, ["key": "", "all": true]) { itemChanged?() }
+            return
+        }
         do { _ = try await engine.call(Cmd.presetsDiscard, ["type": kind.rawValue]); await load(kind); configChanged.send() }
         catch { lastError = EngineError(error, command: Cmd.presetsDiscard).message }
     }
@@ -612,6 +743,7 @@ final class SettingsStore: ObservableObject {
         s.labels = r["labels"] as? [String: String] ?? [:]
         s.dirty = Set(r["dirty"] as? [String] ?? [])
         s.sysDiff = Set(r["sys_diff"] as? [String] ?? [])
+        s.mixed = Set(r["mixed"] as? [String] ?? [])
         s.enabled = r["enabled"] as? [String: Bool] ?? [:]
         s.visible = r["visible"] as? [String: Bool] ?? [:]
         s.reasons = r["reasons"] as? [String: String] ?? [:]
@@ -700,21 +832,24 @@ final class SettingsStore: ObservableObject {
 
     func isVisible(_ kind: Kind, _ f: Field) -> Bool {
         let f = mapped(kind, f), s = states[kind]
-        return s?.visible[fieldKey(f)] ?? s?.visible[f.key] ?? true
+        return s?.visible[fieldKey(f)] ?? s?.visible[f.key] ?? firstNozzle(f, s?.visible) ?? true
     }
 
     func isEnabled(_ kind: Kind, _ f: Field) -> Bool {
         let f = mapped(kind, f), s = states[kind]
         if let list = Self.compatibleList(ofCondition: f.key), !compatibleAll(kind, list) { return false }
         if schema[f.key]?.readonly == true { return false }   // 2.5.1 Field: a read-only option is drawn disabled
-        return s?.enabled[fieldKey(f)] ?? s?.enabled[f.key] ?? true
+        return s?.enabled[fieldKey(f)] ?? s?.enabled[f.key] ?? firstNozzle(f, s?.enabled) ?? true
     }
 
     func reason(_ kind: Kind, _ f: Field) -> String? {
         let f = mapped(kind, f), s = states[kind]
         if let list = Self.compatibleList(ofCondition: f.key), !compatibleAll(kind, list) { return Self.compatibleConditionReason }
-        return s?.reasons[fieldKey(f)] ?? s?.reasons[f.key]
+        return s?.reasons[fieldKey(f)] ?? s?.reasons[f.key] ?? firstNozzle(f, s?.reasons)
     }
+
+    /// An item's per-nozzle option before the nozzle switch is read: the core reports its state as "key#0".
+    private func firstNozzle<T>(_ f: Field, _ states: [String: T]?) -> T? { item != nil && f.index == nil ? states?["\(f.key)#0"] : nil }
 
     private func fieldKey(_ f: Field) -> String { f.index.map { "\(f.key)#\($0)" } ?? f.key }
 
@@ -726,11 +861,16 @@ final class SettingsStore: ObservableObject {
         p.groups.contains { $0.lines.contains { $0.fields.contains { isDirty(kind, $0) } } }
     }
 
-    func isDirty(_ kind: Kind, _ f: Field) -> Bool {
-        guard let d = states[kind]?.dirty else { return false }
-        let f = mapped(kind, f)
-        return d.contains(f.key) || d.contains(fieldKey(f)) || (f.index == nil && d.contains("\(f.key)#0"))
+    func isDirty(_ kind: Kind, _ f: Field) -> Bool { lists(states[kind]?.dirty, mapped(kind, f)) }
+
+    private func lists(_ keys: Set<String>?, _ f: Field) -> Bool {
+        guard let keys, !keys.isEmpty else { return false }
+        return keys.contains(f.key) || keys.contains(fieldKey(f)) || (f.index == nil && keys.contains("\(f.key)#0"))
     }
+
+    /// D61: the selected items do not agree on the option (2.5.4 TabPrintModel's m_null_keys): the field is drawn blank, a
+    /// checkbox half ticked. `value` still holds the one the core gave it, which the options depending on it follow.
+    func isMixed(_ kind: Kind, _ f: Field) -> Bool { lists(states[kind]?.mixed, mapped(kind, f)) }
 
     /// The key the reset arrow sends: "key#i" for one element of a vector option (config.reset).
     func resetKey(_ kind: Kind, _ f: Field) -> String {
@@ -765,8 +905,8 @@ final class SettingsStore: ObservableObject {
         return v.isEmpty || v == "nil" ? Self.naText : v
     }
 
-    /// The value as the field draws it: the value, or a nil value's stand-in.
-    func shownValue(_ kind: Kind, _ f: Field) -> String { isNil(kind, f) ? naValue(kind, f) : value(kind, f) }
+    /// The value as the field draws it: the value, or a nil value's stand-in; nothing where the selected items differ.
+    func shownValue(_ kind: Kind, _ f: Field) -> String { isMixed(kind, f) ? "" : isNil(kind, f) ? naValue(kind, f) : value(kind, f) }
 
     /// Lines of a page that have something to show in the current mode (and match a search).
     /// 2.5.1 ConfigOptionsGroup::update_visibility: a group whose option lines are all hidden (by the mode or

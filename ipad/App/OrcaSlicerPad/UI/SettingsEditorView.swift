@@ -51,7 +51,7 @@ struct SettingsEditorView: View {
         }
         .onChange(of: search) { _, _ in store.openTip = nil }
         // T25 ⌘F (Shortcut::Search): the sidebar's embedded pages take it.
-        .onChange(of: app.settingsSearchRequest) { _, _ in if embedded { searchFocused = true } }
+        .onChange(of: app.settingsSearchRequest) { _, _ in if embedded, store.item == nil { searchFocused = true } }
         .onChange(of: searchFocused) { _, f in
             if f { Self.focusedSearch = kind } else if Self.focusedSearch == kind { Self.focusedSearch = nil }
         }
@@ -113,7 +113,7 @@ struct SettingsEditorView: View {
                 }
             } else {
                 // Search runs over every page, grouped by page as in the desktop's search results.
-                ForEach(pages) { p in
+                ForEach(pages.filter { $0.id != SettingsStore.frequentPage }) { p in
                     let hits = p.groups.filter { !store.lines(kind, $0, search: search).isEmpty }
                     let hidden = store.hiddenHits(kind, p, search: search)
                     if !hits.isEmpty || !hidden.isEmpty {
@@ -203,14 +203,15 @@ struct SettingsEditorView: View {
                         .frame(width: d.row, height: d.row)
                 }
                 .buttonStyle(.pointer).foregroundStyle(.orange)
-                .tip("Click to reset all settings to the last saved preset.")
-                .accessibilityLabel("Reset all settings to the last saved preset")
+                .tip(store.item == nil ? "Click to reset all settings to the last saved preset."
+                     : "Click to reset all values and attach them to the global values.")
+                .accessibilityLabel(store.item == nil ? "Reset all settings to the last saved preset" : "Reset all settings to the global values")
                 .flowTarget("settings-revert-all-\(kind.rawValue)") { revertAll() }
             }
         }
     }
 
-    private func revertAll() { Task { await store.discard(kind); await app.refreshPresets() } }
+    private func revertAll() { Task { await store.discard(kind); if store.item == nil { await app.refreshPresets() } } }
 
     private func searchBox(_ d: Density) -> some View {
         HStack(spacing: 6) {
@@ -663,15 +664,18 @@ struct FieldRow: View {
                     Image(systemName: "arrow.uturn.backward").font(.system(size: d.smallFont - 1, weight: .semibold))
                 }
                 .buttonStyle(.pointer).foregroundStyle(.orange)
-                .tip("Reset to the preset's value")
+                // 2.5.4 Tab::m_tt_value_unlock for an item's own value
+                .tip(store.item == nil ? "Reset to the preset's value" : "Click to reset current value and attach to the global value.")
                 .accessibilityLabel("Reset \(title)")
+                .flowTarget("reset-\(field.key)") { Task { await store.reset(kind, store.resetKey(kind, field)) } }
             }
         }
     }
 
     private func menuLabel(_ text: String, _ d: Density) -> some View {
         HStack(spacing: 4) {
-            Text(text).lineLimit(1).truncationMode(.middle)
+            Text(text.isEmpty ? " " : text).lineLimit(1).truncationMode(.middle)
+                .frame(minWidth: text.isEmpty ? 60 : nil)   // D61: a list whose value the selected items do not share
             Image(systemName: "chevron.down").font(.system(size: d.smallFont - 3, weight: .semibold))
         }
         .font(.system(size: d.font))
@@ -692,9 +696,21 @@ struct FieldRow: View {
                 .accessibilityIdentifier("color-\(field.key)")
             Text(value).font(.system(size: d.smallFont).monospaced()).foregroundStyle(.secondary)
         case "bool", "bools":
-            Toggle("", isOn: Binding(get: { value == "1" || value == "true" },
-                                     set: { v in Task { await store.set(kind, field, v ? "1" : "0") } }))
-                .labelsHidden().tint(Theme.accent)
+            if store.isMixed(kind, field) {
+                // D61: a click on wx's half-ticked box takes the opposite of the value behind it, for every item.
+                let v = store.value(kind, field)
+                let tap = { Task { await store.set(kind, field, v == "1" || v == "true" ? "0" : "1") } }
+                Button { _ = tap() } label: { MixedSwitch() }
+                    .buttonStyle(.pointer)
+                    .accessibilityLabel(o?.label ?? field.key)
+                    .accessibilityValue("Mixed")
+                    .accessibilityAddTraits(.isToggle)
+                    .flowTarget("mixed-\(field.key)") { _ = tap() }
+            } else {
+                Toggle("", isOn: Binding(get: { value == "1" || value == "true" },
+                                         set: { v in Task { await store.set(kind, field, v ? "1" : "0") } }))
+                    .labelsHidden().tint(Theme.accent)
+            }
         case "enum", "enums":
             // The list as the current settings allow it (2.5.1 fills support_style by the support type, the input
             // shaper list by the firmware, imex_tool_layout by the gantry count).
@@ -702,7 +718,8 @@ struct FieldRow: View {
                 ForEach(store.choices(kind, field.key), id: \.value) { c in
                     Button(c.label) { Task { await store.set(kind, field, c.value) } }
                 }
-            } label: { menuLabel(store.enumLabel(kind, field.key, value), d) }
+            } label: { menuLabel(store.isMixed(kind, field) ? "" : store.enumLabel(kind, field.key, value), d) }
+                .accessibilityValue(store.isMixed(kind, field) ? "Mixed" : store.enumLabel(kind, field.key, value))
         case "plugin_picker":
             PluginPickerSetting(app: app, key: field.key, d: d,
                                 picked: ((store.states[kind]?.values[field.key] as? [Any]) ?? []).map { "\($0)" }.filter { !$0.isEmpty }) { names in
@@ -761,11 +778,17 @@ struct FieldRow: View {
                         .padding(.horizontal, 6).frame(minHeight: d.row - 6)
                         .background(RoundedRectangle(cornerRadius: 6).stroke(Color(uiColor: .separator)))
                         .onAppear { text = value }
-                        .onChange(of: value) { _, v in sent = nil; if !focused { text = v } }
+                        // A new value (undo, the reset arrow, another window) also replaces the text of a field that still has
+                        // the keyboard, unless something else was typed there: leaving it would send the old text back.
+                        .onChange(of: value) { old, v in
+                            if !focused || text == old || text == sent { text = v }
+                            sent = nil
+                        }
                         .onSubmit { commit(value) }
                         .onChange(of: focused) { _, f in if !f { commit(value) } }
                         .numberSteps($text, min: store.option(field.key)?.min, max: store.option(field.key)?.max,
                                      focused: focused, enabled: Self.numeric(type) && !text.contains(",")) { commit(value) }
+                        .flowFrame("field-\(field.key)")
                     if let o, ["select_open", "f_enum_open", "i_enum_open"].contains(o.guiType), !o.enumValues.isEmpty {
                         // Choice (wxComboBox): type any value, or pick one of the list
                         Menu {
@@ -792,11 +815,36 @@ struct FieldRow: View {
         guard text != old, text != sent else { return }
         sent = text
         let new = text
-        Task { await store.set(kind, field, new) }
+        Task {
+            await store.set(kind, field, new)
+            // A value refused or corrected back to the one the field already had changes nothing it could follow.
+            if text == new { text = store.shownValue(kind, field); sent = nil }
+        }
     }
 
     static func numeric(_ type: String) -> Bool {
         ["float", "floats", "int", "ints", "percent", "percents", "float_or_percent", "floats_or_percents"].contains(type)
+    }
+}
+
+/// D61: the switch of an option the selected items do not agree on (wx's half-ticked checkbox): the knob in the middle,
+/// with a dash.
+private struct MixedSwitch: View {
+    var body: some View {
+        // As large as the switch it stands for, whatever size the system draws that.
+        Toggle("", isOn: .constant(false)).labelsHidden().hidden()
+            .overlay {
+                Capsule().fill(Theme.accent.opacity(0.45))
+                    .overlay {
+                        GeometryReader { g in
+                            Capsule().fill(.white).padding(2).frame(width: g.size.width * 0.6)
+                                .overlay { Image(systemName: "minus").font(.system(size: g.size.height * 0.5, weight: .bold)).foregroundStyle(Theme.accent) }
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+            }
+            .contentShape(Rectangle())
+            .accessibilityHidden(true)
     }
 }
 
